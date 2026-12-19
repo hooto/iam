@@ -77,7 +77,7 @@ func Setup() error {
 
 	if rs := Data.NewWriter([]byte("iam:test"), []byte("test")).
 		SetTTL(1000).Exec(); !rs.OK() {
-		return fmt.Errorf("iam.data connect not ready #2 " + rs.String())
+		return fmt.Errorf("iam.data connect not ready #2 %s", rs.String())
 
 	} else if rs = Data.NewReader([]byte("iam:test")).Exec(); !rs.OK() || rs.Item().StringValue() != "test" {
 		return fmt.Errorf("iam.data connect not ready #3")
@@ -139,7 +139,7 @@ func loadKeys() error {
 
 		akn += len(rs.Items)
 
-		if len(rs.Items) < 1000 {
+		if len(rs.Items) == 0 || !rs.NextResultSet || len(rs.Items) < 1000 {
 			break
 		}
 	}
@@ -151,7 +151,7 @@ func loadKeys() error {
 func loadAppKeys() error {
 	var (
 		offset = iamapi.NsAppInstance("")
-		cutset = append(offset, []byte{0xff}...)
+		cutset = append(iamapi.NsAppInstance(""), []byte{0xff}...)
 		num    = 0
 	)
 	for {
@@ -162,6 +162,8 @@ func loadAppKeys() error {
 		}
 
 		for _, v := range rs.Items {
+
+			offset = v.Key
 
 			var app iamapi.AppInstance
 			if err := v.JsonDecode(&app); err != nil {
@@ -178,11 +180,10 @@ func loadAppKeys() error {
 			}
 
 			KeyMgr.Set(ak)
+			num++
 		}
 
-		num += len(rs.Items)
-
-		if len(rs.Items) < 1000 {
+		if len(rs.Items) == 0 || !rs.NextResultSet || len(rs.Items) < 1000 {
 			break
 		}
 	}
