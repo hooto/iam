@@ -3,7 +3,6 @@ module github.com/hooto/iam/v2
 go 1.26.0
 
 require (
-	github.com/disintegration/imaging v1.6.2
 	github.com/go-playground/locales v0.14.2
 	github.com/go-playground/universal-translator v0.18.2
 	github.com/go-playground/validator/v10 v10.30.6
@@ -21,7 +20,6 @@ require (
 	github.com/DataDog/zstd v1.5.7 // indirect
 	github.com/RaduBerinde/axisds v0.1.0 // indirect
 	github.com/RaduBerinde/btreemap v0.0.0-20260105202824-d3184786f603 // indirect
-	github.com/ServiceWeaver/weaver v0.24.6 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cockroachdb/crlib v0.0.0-20261124235842-79757bfad8dc // indirect
@@ -44,7 +42,6 @@ require (
 	github.com/golang/snappy v1.0.0 // indirect
 	github.com/hooto/hflag4g v0.10.1 // indirect
 	github.com/hooto/hlog4g v0.9.5 // indirect
-	github.com/hooto/hmetrics v0.0.2 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
@@ -76,7 +73,6 @@ require (
 	github.com/zeebo/xxh3 v1.2.1 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9 // indirect
-	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

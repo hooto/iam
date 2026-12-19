@@ -18,15 +18,17 @@ import (
 	"bytes"
 	"encoding/base64"
 	"image"
+	_ "image/gif"
+	_ "image/jpeg"
 	"image/png"
 	"strings"
 	"time"
 
-	"github.com/disintegration/imaging"
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/util"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -177,7 +179,11 @@ func ProfilePhotoSet(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	imgNew := imaging.Thumbnail(imgSrc, 96, 96, imaging.CatmullRom)
+	imgNew := util.Thumbnail(imgSrc, 96, 96)
+	if imgNew == nil {
+		rsp.Status = inauth.NewServiceStatus("400", "Invalid image dimensions")
+		return nil
+	}
 
 	var buf []byte
 	imgBuf := bytes.NewBuffer(buf)
