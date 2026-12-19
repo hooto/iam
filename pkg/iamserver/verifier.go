@@ -15,6 +15,8 @@
 package iamserver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -43,9 +45,13 @@ type Verifier interface {
 }
 
 var AppVerifier Verifier = &verifier{
-	sessions:   make(map[string]*inauth.SessionToken),
+	sessions:   make(map[string]*sessionCacheEntry),
 	akSessions: make(map[string]*akCacheEntry),
 }
+
+// sessionCacheTTL bounds how long a verified browser session token is cached
+// locally at the app before re-validating with IAM.
+const sessionCacheTTL = 60 * time.Second
 
 // accessKeyCacheTTL bounds how long an introspected access-key identity is
 // trusted at the app without re-hitting IAM. It also bounds revocation
@@ -53,10 +59,37 @@ var AppVerifier Verifier = &verifier{
 // duration. Aligned with the 60s lifetime of an access-key-signed token.
 const accessKeyCacheTTL = 60 * time.Second
 
-// akCacheEntry caches a resolved access-key session, keyed by access-key Id.
-type akCacheEntry struct {
-	sess  *userSession
+// cachePruneThreshold triggers lazy eviction of expired cache entries on write.
+const cachePruneThreshold = 256
+
+// sessionCacheEntry caches a verified browser session token keyed by token digest.
+type sessionCacheEntry struct {
+	// token is the verified session token.
+	token *inauth.SessionToken
+
+	// expAt bounds how long this cache entry stays valid.
 	expAt time.Time
+}
+
+// akCacheEntry caches a resolved access-key session keyed by token digest.
+type akCacheEntry struct {
+	// sess is the resolved user session.
+	sess *userSession
+
+	// expAt bounds how long this cache entry stays valid.
+	expAt time.Time
+}
+
+func tokenCacheKey(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 type verifier struct {
@@ -68,8 +101,25 @@ type verifier struct {
 	cfgLastErr error
 	cfgExpAt   time.Time
 
-	sessions   map[string]*inauth.SessionToken
+	sessions   map[string]*sessionCacheEntry
 	akSessions map[string]*akCacheEntry
+}
+
+func (v *verifier) pruneExpiredLocked(now time.Time) {
+	if len(v.sessions) > cachePruneThreshold {
+		for k, entry := range v.sessions {
+			if !now.Before(entry.expAt) || entry.token == nil || entry.token.AccessToken == nil || entry.token.AccessToken.IsExpired() {
+				delete(v.sessions, k)
+			}
+		}
+	}
+	if len(v.akSessions) > cachePruneThreshold {
+		for k, entry := range v.akSessions {
+			if !now.Before(entry.expAt) {
+				delete(v.akSessions, k)
+			}
+		}
+	}
 }
 
 func (v *verifier) Setup(cfg *AppAuthConfig) error {
@@ -169,7 +219,8 @@ func (v *verifier) extractAccessToken(at any, preferBearer bool) (string, error)
 
 func (v *verifier) Auth(at any) (*inauth.SessionToken, error) {
 
-	if err := v.cfg.Valid(); err != nil {
+	cfg := v.Config()
+	if err := cfg.Valid(); err != nil {
 		return nil, err
 	}
 
@@ -185,15 +236,21 @@ func (v *verifier) Auth(at any) (*inauth.SessionToken, error) {
 	if token == nil {
 		return nil, errors.New("invalid access token")
 	}
-
-	v.mu.RLock()
-	session, ok := v.sessions[token.Claims.Jti]
-	v.mu.RUnlock()
-	if ok {
-		return session, nil
+	if token.IsExpired() {
+		return nil, errors.New("access token expired")
 	}
 
-	ac, err := v.cfg.NewAppCredential()
+	cacheKey := tokenCacheKey(accessToken)
+	now := time.Now()
+
+	v.mu.RLock()
+	entry, ok := v.sessions[cacheKey]
+	v.mu.RUnlock()
+	if ok && now.Before(entry.expAt) && entry.token != nil && entry.token.AccessToken != nil && !entry.token.AccessToken.IsExpired() {
+		return entry.token, nil
+	}
+
+	ac, err := cfg.NewAppCredential()
 	if err != nil {
 		return nil, err
 	}
@@ -205,10 +262,10 @@ func (v *verifier) Auth(at any) (*inauth.SessionToken, error) {
 	}
 
 	err = iamPost(
-		v.cfg.BaseURL, "/v2/open/app-auth/session",
+		cfg.BaseURL, "/v2/open/app-auth/session",
 		aat,
 		map[string]string{
-			"app_id":       v.cfg.AppId,
+			"app_id":       cfg.AppId,
 			"access_token": accessToken,
 		},
 		&rsp,
@@ -217,12 +274,17 @@ func (v *verifier) Auth(at any) (*inauth.SessionToken, error) {
 		return nil, err
 	}
 
-	session = &inauth.SessionToken{
+	session := &inauth.SessionToken{
 		AccessToken:   token,
 		IdentityToken: rsp.IdentityToken,
 	}
+	expAt := minTime(time.Now().Add(sessionCacheTTL), time.Unix(token.Claims.Exp, 0))
 	v.mu.Lock()
-	v.sessions[token.Claims.Jti] = session
+	v.pruneExpiredLocked(time.Now())
+	v.sessions[cacheKey] = &sessionCacheEntry{
+		token: session,
+		expAt: expAt,
+	}
 	v.mu.Unlock()
 
 	return session, nil
@@ -269,11 +331,12 @@ func (v *verifier) Update(app *iamapi.AppInstance) error {
 
 func (v *verifier) Session(at any) UserSession {
 
+	cfg := v.Config()
 	sess := &userSession{
-		cfg: v.cfg,
+		cfg: cfg,
 	}
 
-	if err := v.cfg.Valid(); err != nil {
+	if err := cfg.Valid(); err != nil {
 		return sess
 	}
 
@@ -292,17 +355,24 @@ func (v *verifier) Session(at any) UserSession {
 		sess.authError = errors.New("invalid access token")
 		return sess
 	}
-
-	v.mu.RLock()
-	session, ok := v.sessions[token.Claims.Jti]
-	v.mu.RUnlock()
-	if ok {
-		sess.AuthClaims = &session.AccessToken.Claims
-		sess.IdentityToken = session.IdentityToken
+	if token.IsExpired() {
+		sess.authError = errors.New("access token expired")
 		return sess
 	}
 
-	ac, err := v.cfg.NewAppCredential()
+	cacheKey := tokenCacheKey(accessToken)
+	now := time.Now()
+
+	v.mu.RLock()
+	entry, ok := v.sessions[cacheKey]
+	v.mu.RUnlock()
+	if ok && now.Before(entry.expAt) && entry.token != nil && entry.token.AccessToken != nil && !entry.token.AccessToken.IsExpired() {
+		sess.AuthClaims = &entry.token.AccessToken.Claims
+		sess.IdentityToken = entry.token.IdentityToken
+		return sess
+	}
+
+	ac, err := cfg.NewAppCredential()
 	if err != nil {
 		sess.authError = err
 		return sess
@@ -315,10 +385,10 @@ func (v *verifier) Session(at any) UserSession {
 	}
 
 	err = iamPost(
-		v.cfg.BaseURL, "/v2/open/app-auth/session",
+		cfg.BaseURL, "/v2/open/app-auth/session",
 		aat,
 		map[string]string{
-			"app_id":       v.cfg.AppId,
+			"app_id":       cfg.AppId,
 			"access_token": accessToken,
 		},
 		&rsp,
@@ -328,12 +398,17 @@ func (v *verifier) Session(at any) UserSession {
 		return sess
 	}
 
-	session = &inauth.SessionToken{
+	session := &inauth.SessionToken{
 		AccessToken:   token,
 		IdentityToken: rsp.IdentityToken,
 	}
+	expAt := minTime(time.Now().Add(sessionCacheTTL), time.Unix(token.Claims.Exp, 0))
 	v.mu.Lock()
-	v.sessions[token.Claims.Jti] = session
+	v.pruneExpiredLocked(time.Now())
+	v.sessions[cacheKey] = &sessionCacheEntry{
+		token: session,
+		expAt: expAt,
+	}
 	v.mu.Unlock()
 
 	sess.AuthClaims = &session.AccessToken.Claims
@@ -344,14 +419,15 @@ func (v *verifier) Session(at any) UserSession {
 // Resolve authenticates an incoming request using either a browser session
 // (cookie) or a CLI access-key token (Authorization: Bearer). Browser session
 // tokens carry a Sub claim and are delegated to Session. Access-key tokens
-// (no Sub) are verified at IAM via /open/app-auth/introspect; the resolved
-// identity is cached by access-key Id (Kid) for accessKeyCacheTTL so repeated
-// requests within the window do not re-hit IAM.
+// (no Sub) are verified at IAM via /open/app-auth/introspect; reusable tokens
+// without a nonce are cached by full signed token digest for accessKeyCacheTTL,
+// while single-use tokens with a nonce always hit IAM.
 func (v *verifier) Resolve(at any) UserSession {
 
-	sess := &userSession{cfg: v.cfg}
+	cfg := v.Config()
+	sess := &userSession{cfg: cfg}
 
-	if err := v.cfg.Valid(); err != nil {
+	if err := cfg.Valid(); err != nil {
 		return sess
 	}
 
@@ -384,18 +460,22 @@ func (v *verifier) Resolve(at any) UserSession {
 		return sess
 	}
 
-	// cache lookup by access-key Id (Kid); a fresh hit skips the IAM call
-	kid := token.Header.Kid
-	if kid != "" {
+	// Reusable access-key tokens (no nonce) are cached by full signed token
+	// digest so forged tokens sharing a kid can never hit the cache.
+	// Single-use tokens carrying a nonce always hit IAM for replay enforcement.
+	cacheable := token.Claims.Nonce == ""
+	cacheKey := tokenCacheKey(accessToken)
+	if cacheable {
+		now := time.Now()
 		v.mu.RLock()
-		entry, ok := v.akSessions[kid]
+		entry, ok := v.akSessions[cacheKey]
 		v.mu.RUnlock()
-		if ok && time.Now().Before(entry.expAt) {
+		if ok && now.Before(entry.expAt) {
 			return entry.sess
 		}
 	}
 
-	ac, err := v.cfg.NewAppCredential()
+	ac, err := cfg.NewAppCredential()
 	if err != nil {
 		sess.authError = err
 		return sess
@@ -408,7 +488,7 @@ func (v *verifier) Resolve(at any) UserSession {
 	}
 
 	if err = iamPost(
-		v.cfg.BaseURL, "/v2/open/app-auth/introspect",
+		cfg.BaseURL, "/v2/open/app-auth/introspect",
 		ac.AuthToken(),
 		map[string]string{"access_token": accessToken},
 		&rsp,
@@ -427,17 +507,19 @@ func (v *verifier) Resolve(at any) UserSession {
 	}
 
 	resolved := &userSession{
-		cfg:           v.cfg,
+		cfg:           cfg,
 		accessKey:     true,
 		AuthClaims:    &inauth.AuthClaims{Sub: rsp.User, Exp: token.Claims.Exp},
 		IdentityToken: rsp.IdentityToken,
 	}
 
-	if kid != "" {
+	if cacheable {
+		expAt := minTime(time.Now().Add(accessKeyCacheTTL), time.Unix(token.Claims.Exp, 0))
 		v.mu.Lock()
-		v.akSessions[kid] = &akCacheEntry{
+		v.pruneExpiredLocked(time.Now())
+		v.akSessions[cacheKey] = &akCacheEntry{
 			sess:  resolved,
-			expAt: time.Now().Add(accessKeyCacheTTL),
+			expAt: expAt,
 		}
 		v.mu.Unlock()
 	}
