@@ -41,7 +41,7 @@ func verifyAccessToken(accessToken string) (*inauth.AccessToken, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = token.Verify(data.KeyMgr); err != nil {
+	if _, err = token.Verify(data.ServerKeyMgr); err != nil {
 		return nil, err
 	}
 	return token, nil
@@ -108,11 +108,14 @@ func AppAuth_Register(ctx httpsrv.Ctx) error {
 	}
 
 	{
-		ak := inauth.AccessKey{
+		ak := &inauth.AccessKey{
 			Id:     app.ID,
+			User:   app.User,
 			Secret: app.SecretKey,
+			Type:   "App",
+			State:  inauth.AccessKey_State_Active,
 		}
-		data.KeyMgr.Set(&ak)
+		data.AppKeyMgr.Set(ak)
 	}
 
 	rsp.App = &app
@@ -282,6 +285,7 @@ func AppAuth_Delete(ctx httpsrv.Ctx) error {
 	}
 
 	data.Data.NewDeleter(iamapi.NsAppInstance(req.ID)).Exec()
+	data.AppKeyMgr.Del(req.ID)
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 	return nil
 }

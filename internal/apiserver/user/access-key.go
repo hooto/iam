@@ -135,7 +135,7 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	var prev inauth.AccessKey
+	var prev *inauth.AccessKey
 	if req.Id == "" {
 		// create new access key using inauth factory
 		newAk := inauth.NewUserAccessKey()
@@ -143,17 +143,19 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 		newAk.State = inauth.AccessKey_State_Active
 		newAk.Description = req.Description
 		newAk.Scopes = req.Scopes
-		prev = *newAk
+		prev = newAk
 	} else {
 		// update existing access key
+		var existing inauth.AccessKey
 		if rs := data.Data.NewReader(
 			iamapi.NsAccessKey(u.Name, req.Id)).Exec(); rs.OK() {
-			rs.Item().JsonDecode(&prev)
+			rs.Item().JsonDecode(&existing)
 		}
-		if prev.GetId() != req.Id {
+		if existing.GetId() != req.Id {
 			rsp.Status = inauth.NewServiceStatus("404", "Access Key Not Found")
 			return nil
 		}
+		prev = &existing
 	}
 
 	// enforce access key count limit on create
@@ -185,12 +187,20 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, prev.Id), nil).SetJsonValue(prev).
 		Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		rsp.Item = &prev
+		item := &inauth.AccessKey{
+			Id:          prev.Id,
+			User:        prev.User,
+			Type:        prev.Type,
+			State:       prev.State,
+			Description: prev.Description,
+			Scopes:      prev.Scopes,
+		}
+		rsp.Item = item
 		// expose the ak_<id>_<secret> string once, only at creation time
 		if req.Id == "" {
 			rsp.AccessKeyExport = prev.Export()
 		}
-		data.KeyMgr.Set(&prev)
+		data.UserKeyMgr.Set(prev)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error "+rs.ErrorMessage())
 	}
@@ -220,7 +230,7 @@ func AccessKeyDelete(ctx httpsrv.Ctx) error {
 
 	if rs := data.Data.NewDeleter(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		data.KeyMgr.Del(id)
+		data.UserKeyMgr.Del(id)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error")
 	}
@@ -270,10 +280,10 @@ func AccessKeyBind(ctx httpsrv.Ctx) error {
 	scope := strings.TrimSpace(ar[0]) + "=" + strings.TrimSpace(ar[1])
 	scopeSet(&ak.Scopes, scope)
 
-	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(ak).
+	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(&ak).
 		Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		data.KeyMgr.Set(&ak)
+		data.UserKeyMgr.Set(&ak)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error")
 	}
@@ -323,10 +333,10 @@ func AccessKeyUnbind(ctx httpsrv.Ctx) error {
 	}
 	scopeDel(&ak.Scopes, name)
 
-	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(ak).
+	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(&ak).
 		Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		data.KeyMgr.Set(&ak)
+		data.UserKeyMgr.Set(&ak)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error")
 	}

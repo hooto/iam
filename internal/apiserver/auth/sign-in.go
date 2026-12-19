@@ -166,7 +166,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 	at.Claims.Exp = at.Claims.Iat + ttl
 	at.Claims.Jti = sid
 
-	accessToken, err := at.SignToken(data.KeyMgr)
+	accessToken, err := at.SignToken(data.ServerKeyMgr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("500", err.Error())
 		return nil

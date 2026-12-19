@@ -72,11 +72,15 @@ func appAuth(ctx httpsrv.Ctx) *inauth.AccessKey {
 		return nil
 	}
 
-	ak, err := token.Verify(data.KeyMgr)
-	if err != nil {
+	ak, err := token.Verify(data.AppKeyMgr)
+	if err != nil || ak == nil || ak.Type != "App" {
+		msg := "invalid app key"
+		if err != nil {
+			msg = err.Error()
+		}
 		ctx.JSON(struct {
 			Status inauth.ServiceStatus `json:"status"`
-		}{Status: inauth.NewServiceStatus("401", "Unauthorized #3 "+err.Error())})
+		}{Status: inauth.NewServiceStatus("401", "Unauthorized #3 "+msg)})
 		return nil
 	}
 
@@ -190,7 +194,7 @@ func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	if _, err := token.Verify(data.KeyMgr); err != nil {
+	if _, err := token.Verify(data.ServerKeyMgr); err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
 		return nil
 	}
@@ -367,7 +371,7 @@ func AppAuth_Session(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	_, err = utoken.Verify(data.KeyMgr)
+	_, err = utoken.Verify(data.ServerKeyMgr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
 		return nil
@@ -456,7 +460,7 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	userAK, err := utoken.Verify(data.KeyMgr)
+	userAK, err := utoken.Verify(data.UserKeyMgr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
 		return nil

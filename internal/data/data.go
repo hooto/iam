@@ -37,7 +37,9 @@ import (
 var (
 	Data           kvapi.Client
 	app_inst_id_re = regexp.MustCompile("^[0-9a-f]{16}$")
-	KeyMgr         = inauth.NewAccessKeyManager()
+	ServerKeyMgr   = inauth.NewAccessKeyManager()
+	UserKeyMgr     = inauth.NewAccessKeyManager()
+	AppKeyMgr      = inauth.NewAccessKeyManager()
 	mu             sync.RWMutex
 	inited         = false
 )
@@ -90,12 +92,17 @@ func Setup() error {
 	}
 
 	{
-		//
 		for _, v := range config.Config.AccessKeys {
-			KeyMgr.Set(v)
+			if v == nil {
+				continue
+			}
+			if v.State == "" {
+				v.State = inauth.AccessKey_State_Active
+			}
+			ServerKeyMgr.Set(v)
 		}
 
-		slog.Info("iam/access_key load from config", "count", len(config.Config.AccessKeys))
+		slog.Info("iam/server_key load from config", "count", len(config.Config.AccessKeys))
 	}
 
 	if err := loadAppKeys(); err != nil {
@@ -131,7 +138,7 @@ func loadKeys() error {
 
 			var ak inauth.AccessKey
 			if err := v.JsonDecode(&ak); err == nil {
-				KeyMgr.Set(&ak)
+				UserKeyMgr.Set(&ak)
 				slog.Debug("iam/access_key load", "id", ak.Id)
 				continue
 			}
@@ -179,7 +186,7 @@ func loadAppKeys() error {
 				State:  inauth.AccessKey_State_Active,
 			}
 
-			KeyMgr.Set(ak)
+			AppKeyMgr.Set(ak)
 			num++
 		}
 
@@ -371,7 +378,7 @@ func AccessKeyInitData(ak *inauth.AccessKey) error {
 		slog.Warn("IAM/AK Refreshed", "id", ak.Id, "secret", ak.Secret[:8])
 	}
 
-	KeyMgr.Set(ak)
+	UserKeyMgr.Set(ak)
 
 	return nil
 }
@@ -389,7 +396,7 @@ func AccessKeyReset(ak *inauth.AccessKey) error {
 		return rs.Error()
 	}
 
-	KeyMgr.Set(ak)
+	UserKeyMgr.Set(ak)
 
 	return nil
 }
@@ -469,6 +476,24 @@ func AppInstanceRegister(inst iamapi.AppInstance) error {
 			SetCreateOnly(true).Exec(); !rs.OK() {
 			return fmt.Errorf("db err %s", rs.ErrorMessage())
 		}
+	}
+
+	if prev.ID == "" && inst.SecretKey != "" {
+		AppKeyMgr.Set(&inauth.AccessKey{
+			Id:     inst.ID,
+			User:   inst.User,
+			Secret: inst.SecretKey,
+			Type:   "App",
+			State:  inauth.AccessKey_State_Active,
+		})
+	} else if prev.ID != "" && prev.SecretKey != "" {
+		AppKeyMgr.Set(&inauth.AccessKey{
+			Id:     prev.ID,
+			User:   prev.User,
+			Secret: prev.SecretKey,
+			Type:   "App",
+			State:  inauth.AccessKey_State_Active,
+		})
 	}
 
 	return nil

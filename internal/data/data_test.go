@@ -15,7 +15,9 @@ func setupTestDB(t *testing.T) {
 	t.Helper()
 
 	prevData := Data
-	prevKeyMgr := KeyMgr
+	prevServerKeyMgr := ServerKeyMgr
+	prevUserKeyMgr := UserKeyMgr
+	prevAppKeyMgr := AppKeyMgr
 	prevUserCaches := userCaches
 	prevUserGroupCaches := userGroupCaches
 	prevUserGroupMaps := userGroupMaps
@@ -29,7 +31,9 @@ func setupTestDB(t *testing.T) {
 	}
 
 	Data = c
-	KeyMgr = inauth.NewAccessKeyManager()
+	ServerKeyMgr = inauth.NewAccessKeyManager()
+	UserKeyMgr = inauth.NewAccessKeyManager()
+	AppKeyMgr = inauth.NewAccessKeyManager()
 	userCaches = map[string]*iamapi.User{}
 	userGroupCaches = map[string]*iamapi.User{}
 	userGroupMaps = map[string][]string{}
@@ -38,7 +42,9 @@ func setupTestDB(t *testing.T) {
 	t.Cleanup(func() {
 		_ = c.Close()
 		Data = prevData
-		KeyMgr = prevKeyMgr
+		ServerKeyMgr = prevServerKeyMgr
+		UserKeyMgr = prevUserKeyMgr
+		AppKeyMgr = prevAppKeyMgr
 		userCaches = prevUserCaches
 		userGroupCaches = prevUserGroupCaches
 		userGroupMaps = prevUserGroupMaps
@@ -66,7 +72,7 @@ func TestLoadAppKeys_Pagination(t *testing.T) {
 		t.Fatalf("loadAppKeys error: %v", err)
 	}
 
-	if got := KeyMgr.Count(); got != total {
+	if got := AppKeyMgr.Count(); got != total {
 		t.Fatalf("loaded keys = %d, want %d", got, total)
 	}
 }

@@ -63,7 +63,7 @@ func Session(ctx httpsrv.Ctx) error {
 	}
 
 	// verify signature
-	if _, err := token.Verify(data.KeyMgr); err != nil {
+	if _, err := token.Verify(data.ServerKeyMgr); err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "invalid access token : "+err.Error())
 		return nil
 	}

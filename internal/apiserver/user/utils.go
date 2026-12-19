@@ -50,7 +50,7 @@ func authCtx(ctx httpsrv.Ctx) *iamapi.User {
 		return nil
 	}
 
-	if _, err := token.Verify(data.KeyMgr); err != nil {
+	if _, err := token.Verify(data.ServerKeyMgr); err != nil {
 		ctx.JSON(NewStatusResponse("401", "Unauthorized"))
 		return nil
 	}
