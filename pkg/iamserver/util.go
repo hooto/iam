@@ -22,9 +22,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
+
+var iamHttpClient = &http.Client{
+	Timeout: 10 * time.Second,
+}
 
 // iamPost sends a JSON POST to an IAM endpoint and decodes the response.
 func iamPost(baseUrl string, endpoint string, auth string, reqBody interface{}, rspBody interface{}) error {
@@ -42,7 +47,7 @@ func iamPost(baseUrl string, endpoint string, auth string, reqBody interface{}, 
 	if auth != "" {
 		req.Header.Set("Authorization", "Bearer "+auth)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := iamHttpClient.Do(req)
 	if err != nil {
 		return err
 	}

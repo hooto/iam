@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,10 +37,13 @@ func makeRawJWT(header, claims map[string]any, sig string) string {
 func newTestVerifier(t *testing.T, rt http.RoundTripper) *verifier {
 	t.Helper()
 
-	prev := http.DefaultClient.Transport
-	http.DefaultClient.Transport = rt
+	prev := iamHttpClient
+	iamHttpClient = &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: rt,
+	}
 	t.Cleanup(func() {
-		http.DefaultClient.Transport = prev
+		iamHttpClient = prev
 	})
 
 	v := &verifier{
@@ -191,4 +195,45 @@ func TestVerifier_AccessKeyResolveCacheAndNonce(t *testing.T) {
 	if got := calls.Load(); got != 4 {
 		t.Fatalf("expected nonce token to bypass cache every time (4 calls), got %d", got)
 	}
+}
+
+func TestVerifier_Ping_ConcurrentAndTimeout(t *testing.T) {
+	if iamHttpClient.Timeout <= 0 {
+		t.Fatalf("iamHttpClient.Timeout = %v, want > 0", iamHttpClient.Timeout)
+	}
+
+	// Test concurrent success path.
+	vOK := newTestVerifier(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"status": map[string]string{"code": "200", "message": "ok"},
+		}), nil
+	}))
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := vOK.Ping(); err != nil {
+				t.Errorf("unexpected Ping error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Test concurrent failure backoff path.
+	vErr := newTestVerifier(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"status": map[string]string{"code": "500", "message": "iam down"},
+		}), nil
+	}))
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := vErr.Ping(); err == nil {
+				t.Errorf("expected Ping error, got nil")
+			}
+		}()
+	}
+	wg.Wait()
 }

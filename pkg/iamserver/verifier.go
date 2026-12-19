@@ -140,16 +140,23 @@ func (v *verifier) Config() *AppAuthConfig {
 
 func (v *verifier) Ping() error {
 	v.mu.RLock()
-	defer v.mu.RUnlock()
-	if err := v.cfg.Valid(); err != nil {
+	cfg := v.cfg
+	if err := cfg.Valid(); err != nil {
+		v.mu.RUnlock()
 		return err
 	}
-
 	if time.Now().Before(v.cfgExpAt) {
-		return v.cfgLastErr
+		err := v.cfgLastErr
+		v.mu.RUnlock()
+		return err
 	}
+	v.mu.RUnlock()
 
-	if v.cfgLastErr = v.ping(); v.cfgLastErr == nil {
+	err := pingConfig(cfg)
+
+	v.mu.Lock()
+	v.cfgLastErr = err
+	if err == nil {
 		v.cfgFailCnt = 0
 		v.cfgExpAt = time.Now().Add(300 * time.Second)
 	} else {
@@ -160,11 +167,12 @@ func (v *verifier) Ping() error {
 		}
 		v.cfgExpAt = time.Now().Add(time.Duration(sec) * time.Second)
 	}
-	return v.cfgLastErr
+	v.mu.Unlock()
+	return err
 }
 
-func (v *verifier) ping() error {
-	ac, err := v.cfg.NewAppCredential()
+func pingConfig(cfg *AppAuthConfig) error {
+	ac, err := cfg.NewAppCredential()
 	if err != nil {
 		return err
 	}
@@ -174,10 +182,10 @@ func (v *verifier) ping() error {
 		Status inauth.ServiceStatus `json:"status"`
 	}
 	if err := iamPost(
-		v.cfg.BaseURL, "/v2/open/app-auth/verify",
+		cfg.BaseURL, "/v2/open/app-auth/verify",
 		at,
 		map[string]string{
-			"app_id": v.cfg.AppId,
+			"app_id": cfg.AppId,
 		},
 		&rsp,
 	); err != nil {
