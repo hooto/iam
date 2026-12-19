@@ -18,7 +18,7 @@ import (
 	"strings"
 
 	"github.com/hooto/httpsrv/v2"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
@@ -44,19 +44,8 @@ func authCtx(ctx httpsrv.Ctx) *iamapi.User {
 		}
 	}
 
-	token, err := inauth.ParseAccessToken(tokenStr)
-	if err != nil || token.Claims.Sub == "" {
-		ctx.JSON(NewStatusResponse("401", "Unauthorized"))
-		return nil
-	}
-
-	if _, err := token.Verify(data.ServerKeyMgr); err != nil {
-		ctx.JSON(NewStatusResponse("401", "Unauthorized"))
-		return nil
-	}
-
-	user := data.UserGet(token.Claims.Sub)
-	if user == nil {
+	_, user, err := apiserver.VerifySessionToken(tokenStr)
+	if err != nil || user == nil {
 		ctx.JSON(NewStatusResponse("401", "Unauthorized"))
 		return nil
 	}

@@ -21,38 +21,25 @@ import (
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
+	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/internal/data"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
-func accessTokenFromRequest(ctx httpsrv.Ctx, bodyToken string) string {
+func resolveBodyTokenUser(ctx httpsrv.Ctx, bodyToken string) *iamapi.User {
 	if bodyToken != "" {
-		return bodyToken
+		_, u, err := apiserver.VerifySessionToken(bodyToken)
+		if err != nil || u == nil {
+			ctx.JSON(NewStatusResponse("401", "Unauthorized"))
+			return nil
+		}
+		return u
 	}
-	cookie, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey)
-	if err != nil || cookie.Value == "" {
-		return ""
-	}
-	return cookie.Value
-}
-
-func verifyAccessToken(accessToken string) (*inauth.AccessToken, error) {
-	token, err := inauth.ParseAccessToken(accessToken)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = token.Verify(data.ServerKeyMgr); err != nil {
-		return nil, err
-	}
-	return token, nil
+	return authCtx(ctx)
 }
 
 // AppAuth_Register creates a new AppInstance with auto-generated ID and SecretKey.
 func AppAuth_Register(ctx httpsrv.Ctx) error {
-	u := authCtx(ctx)
-	if u == nil {
-		return nil
-	}
 	var (
 		req struct {
 			AccessToken string `json:"access_token,omitempty"`
@@ -64,24 +51,17 @@ func AppAuth_Register(ctx httpsrv.Ctx) error {
 			App    *iamapi.AppInstance  `json:"app,omitempty"`
 		}
 	)
-	defer ctx.JSON(&rsp)
 
 	if err := ctx.Bind(&req); err != nil {
 		rsp.Status = inauth.NewServiceStatus("400", "Bad Argument")
-		return nil
+		return ctx.JSON(&rsp)
 	}
 
-	accessToken := accessTokenFromRequest(ctx, req.AccessToken)
-	if accessToken == "" {
-		rsp.Status = inauth.NewServiceStatus("401", "Unauthorized")
+	u := resolveBodyTokenUser(ctx, req.AccessToken)
+	if u == nil {
 		return nil
 	}
-
-	_, err := verifyAccessToken(accessToken)
-	if err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", err.Error())
-		return nil
-	}
+	defer ctx.JSON(&rsp)
 
 	tn := time.Now().Unix()
 
@@ -125,10 +105,6 @@ func AppAuth_Register(ctx httpsrv.Ctx) error {
 
 // AppAuth_List returns all apps belonging to the authenticated user.
 func AppAuth_List(ctx httpsrv.Ctx) error {
-	u := authCtx(ctx)
-	if u == nil {
-		return nil
-	}
 	var (
 		req struct {
 			AccessToken string `json:"access_token,omitempty"`
@@ -138,21 +114,14 @@ func AppAuth_List(ctx httpsrv.Ctx) error {
 			Items  []iamapi.AppInstance `json:"items,omitempty"`
 		}
 	)
+
+	_ = ctx.Bind(&req)
+
+	u := resolveBodyTokenUser(ctx, req.AccessToken)
+	if u == nil {
+		return nil
+	}
 	defer ctx.JSON(&rsp)
-
-	ctx.Bind(&req)
-
-	accessToken := accessTokenFromRequest(ctx, req.AccessToken)
-	if accessToken == "" {
-		rsp.Status = inauth.NewServiceStatus("401", "Unauthorized")
-		return nil
-	}
-
-	_, err := verifyAccessToken(accessToken)
-	if err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", err.Error())
-		return nil
-	}
 
 	if rs := data.Data.NewRanger(
 		iamapi.NsAppInstance(""),
@@ -174,10 +143,6 @@ func AppAuth_List(ctx httpsrv.Ctx) error {
 
 // AppAuth_Update updates an existing AppInstance's name and callback URL.
 func AppAuth_Update(ctx httpsrv.Ctx) error {
-	u := authCtx(ctx)
-	if u == nil {
-		return nil
-	}
 	var (
 		req struct {
 			AccessToken string `json:"access_token,omitempty"`
@@ -190,24 +155,17 @@ func AppAuth_Update(ctx httpsrv.Ctx) error {
 			App    *iamapi.AppInstance  `json:"app,omitempty"`
 		}
 	)
-	defer ctx.JSON(&rsp)
 
 	if err := ctx.Bind(&req); err != nil {
 		rsp.Status = inauth.NewServiceStatus("400", "Bad Argument")
-		return nil
+		return ctx.JSON(&rsp)
 	}
 
-	accessToken := accessTokenFromRequest(ctx, req.AccessToken)
-	if accessToken == "" {
-		rsp.Status = inauth.NewServiceStatus("401", "Unauthorized")
+	u := resolveBodyTokenUser(ctx, req.AccessToken)
+	if u == nil {
 		return nil
 	}
-
-	_, err := verifyAccessToken(accessToken)
-	if err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", err.Error())
-		return nil
-	}
+	defer ctx.JSON(&rsp)
 
 	var app iamapi.AppInstance
 	if rs := data.Data.NewReader(iamapi.NsAppInstance(req.ID)).Exec(); rs.OK() {
@@ -250,24 +208,17 @@ func AppAuth_Delete(ctx httpsrv.Ctx) error {
 			Status inauth.ServiceStatus `json:"status"`
 		}
 	)
-	defer ctx.JSON(&rsp)
 
 	if err := ctx.Bind(&req); err != nil {
 		rsp.Status = inauth.NewServiceStatus("400", "Bad Argument")
-		return nil
+		return ctx.JSON(&rsp)
 	}
 
-	accessToken := accessTokenFromRequest(ctx, req.AccessToken)
-	if accessToken == "" {
-		rsp.Status = inauth.NewServiceStatus("401", "Unauthorized")
+	u := resolveBodyTokenUser(ctx, req.AccessToken)
+	if u == nil {
 		return nil
 	}
-
-	token, err := verifyAccessToken(accessToken)
-	if err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", err.Error())
-		return nil
-	}
+	defer ctx.JSON(&rsp)
 
 	var app iamapi.AppInstance
 	if rs := data.Data.NewReader(iamapi.NsAppInstance(req.ID)).Exec(); rs.OK() {
@@ -279,7 +230,7 @@ func AppAuth_Delete(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	if app.User != token.Claims.Sub {
+	if app.User != u.Name {
 		rsp.Status = inauth.NewServiceStatus("401", "Unauthorized")
 		return nil
 	}

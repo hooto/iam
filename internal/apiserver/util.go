@@ -15,13 +15,83 @@
 package apiserver
 
 import (
+	"crypto/hmac"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/sysinner/innerstack/v2/pkg/inauth"
+
 	"github.com/hooto/iam/v2/internal/data"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
+
+// VerifySessionToken validates a long-lived browser session token against
+// ServerKeyMgr, the persisted session record, and the active user status.
+// Unlike inauth.AccessToken.Verify, it does not apply the 60s iat window.
+func VerifySessionToken(rawToken string) (*inauth.SessionToken, *iamapi.User, error) {
+	if rawToken == "" {
+		return nil, nil, errors.New("access token is empty")
+	}
+
+	dotIdx := strings.LastIndexByte(rawToken, '.')
+	if dotIdx < 0 {
+		return nil, nil, errors.New("invalid access token")
+	}
+	signingString := rawToken[:dotIdx]
+	signString := rawToken[dotIdx+1:]
+
+	token, err := inauth.ParseAccessToken(rawToken)
+	if err != nil {
+		return nil, nil, err
+	}
+	if token.Header.Kid == "" || token.Claims.Sub == "" || token.Claims.Jti == "" {
+		return nil, nil, errors.New("invalid access token claims")
+	}
+	if token.IsExpired() {
+		return nil, nil, errors.New("access token expired")
+	}
+	if token.Header.Alg != "HS256" && token.Header.Alg != "HS512" {
+		return nil, nil, errors.New("unsupported signing algorithm")
+	}
+
+	ak := data.ServerKeyMgr.Key(token.Header.Kid)
+	if ak == nil || ak.State == inauth.AccessKey_State_Disable || ak.Secret == "" {
+		return nil, nil, fmt.Errorf("server key(%s) not found or disabled", token.Header.Kid)
+	}
+
+	expectedSig, err := inauth.Signers.Signer(token.Header.Alg).Sign(signingString, ak.Secret)
+	if err != nil {
+		return nil, nil, err
+	}
+	gotSig, err := base64.RawURLEncoding.DecodeString(signString)
+	if err != nil || !hmac.Equal(expectedSig, gotSig) {
+		return nil, nil, errors.New("verify denied")
+	}
+
+	key := iamapi.NsUserSession(token.Claims.Jti, uint32(token.Claims.Exp))
+	rs := data.Data.NewReader(key).Exec()
+	if !rs.OK() {
+		return nil, nil, errors.New("session not found")
+	}
+
+	var st inauth.SessionToken
+	if err := rs.Item().JsonDecode(&st); err != nil {
+		return nil, nil, errors.New("failed to decode session")
+	}
+	if st.AccessToken == nil || st.AccessToken.Claims.Sub != token.Claims.Sub {
+		return nil, nil, errors.New("session mismatch")
+	}
+
+	user := data.UserGet(token.Claims.Sub)
+	if user == nil || user.Status != iamapi.UserStatusActive {
+		return nil, nil, errors.New("user not found or inactive")
+	}
+
+	return &st, user, nil
+}
 
 // RemoteAddr extracts the IP address from a RemoteAddr string (host:port format).
 func RemoteAddr(ra string) string {

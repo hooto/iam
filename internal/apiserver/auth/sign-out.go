@@ -20,6 +20,7 @@ import (
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
+	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/internal/data"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
@@ -53,13 +54,13 @@ func SignOut(ctx httpsrv.Ctx) error {
 		req.AccessToken = cookie.Value
 	}
 
-	token, err := inauth.ParseAccessToken(req.AccessToken)
+	st, _, err := apiserver.VerifySessionToken(req.AccessToken)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "invalid access token")
 		return nil
 	}
 
-	data.Data.NewDeleter(iamapi.NsUserSession(token.Claims.Jti, uint32(token.Claims.Exp))).
+	data.Data.NewDeleter(iamapi.NsUserSession(st.AccessToken.Claims.Jti, uint32(st.AccessToken.Claims.Exp))).
 		Exec()
 
 	http.SetCookie(ctx.Response(), &http.Cookie{

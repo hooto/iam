@@ -26,6 +26,7 @@ import (
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 	"golang.org/x/mod/semver"
 
+	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/internal/data"
 	"github.com/hooto/iam/v2/internal/util"
 	"github.com/hooto/iam/v2/pkg/iamapi"
@@ -187,22 +188,10 @@ func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	// parse and verify the stored access token
-	token, err := inauth.ParseAccessToken(entry.AccessToken)
+	st, _, err := apiserver.VerifySessionToken(entry.AccessToken)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
 		return nil
-	}
-
-	if _, err := token.Verify(data.ServerKeyMgr); err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
-		return nil
-	}
-
-	// lookup session for identity token
-	var st inauth.SessionToken
-	if rs := data.Data.NewReader(iamapi.NsUserSession(token.Claims.Jti, uint32(token.Claims.Exp))).Exec(); rs.OK() {
-		rs.Item().JsonDecode(&st)
 	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
@@ -365,33 +354,14 @@ func AppAuth_Session(ctx httpsrv.Ctx) error {
 	// 	return nil
 	// }
 
-	utoken, err := inauth.ParseAccessToken(req.AccessToken)
+	st, _, err := apiserver.VerifySessionToken(req.AccessToken)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
 		return nil
 	}
 
-	_, err = utoken.Verify(data.ServerKeyMgr)
-	if err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
-		return nil
-	}
-
-	// lookup session from DB
-	var (
-		key = iamapi.NsUserSession(utoken.Claims.Jti, uint32(utoken.Claims.Exp))
-		st  inauth.SessionToken
-	)
-	if rs := data.Data.NewReader(key).Exec(); !rs.OK() {
-		rsp.Status = inauth.NewServiceStatus("401", "session not found")
-	} else {
-		if err := rs.Item().JsonDecode(&st); err != nil {
-			rsp.Status = inauth.NewServiceStatus("500", "failed to decode session")
-		} else {
-			rsp.Status = inauth.NewServiceStatus("200", "ok")
-			rsp.IdentityToken = st.IdentityToken
-		}
-	}
+	rsp.Status = inauth.NewServiceStatus("200", "ok")
+	rsp.IdentityToken = st.IdentityToken
 
 	slog.Info("open/app-auth/session response", "body", rsp)
 
@@ -478,7 +448,7 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 	}
 
 	u := data.UserGet(userAK.User)
-	if u == nil {
+	if u == nil || u.Status != iamapi.UserStatusActive {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token")
 		return nil
 	}

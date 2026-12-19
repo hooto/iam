@@ -15,13 +15,10 @@
 package auth
 
 import (
-	"log/slog"
-
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
-	"github.com/hooto/iam/v2/pkg/iamapi"
+	"github.com/hooto/iam/v2/internal/apiserver"
 )
 
 type SessionRequest struct {
@@ -55,35 +52,15 @@ func Session(ctx httpsrv.Ctx) error {
 		req.AccessToken = cookie.Value
 	}
 
-	token, err := inauth.ParseAccessToken(req.AccessToken)
+	st, _, err := apiserver.VerifySessionToken(req.AccessToken)
 	if err != nil {
-		slog.Info("service/session-token fail", "error", err.Error(), "access_token", token)
 		rsp.Status = inauth.NewServiceStatus("401", "invalid access token : "+err.Error())
 		return nil
 	}
 
-	// verify signature
-	if _, err := token.Verify(data.ServerKeyMgr); err != nil {
-		rsp.Status = inauth.NewServiceStatus("401", "invalid access token : "+err.Error())
-		return nil
-	}
-
-	// lookup session from DB
-	var (
-		key = iamapi.NsUserSession(token.Claims.Jti, uint32(token.Claims.Exp))
-		st  inauth.SessionToken
-	)
-	if rs := data.Data.NewReader(key).Exec(); !rs.OK() {
-		rsp.Status = inauth.NewServiceStatus("401", "session not found")
-	} else {
-		if err := rs.Item().JsonDecode(&st); err != nil {
-			rsp.Status = inauth.NewServiceStatus("500", "failed to decode session")
-		} else {
-			rsp.Status = inauth.NewServiceStatus("200", "ok")
-			rsp.AuthClaims = &st.AccessToken.Claims
-			rsp.IdentityToken = st.IdentityToken
-		}
-	}
+	rsp.Status = inauth.NewServiceStatus("200", "ok")
+	rsp.AuthClaims = &st.AccessToken.Claims
+	rsp.IdentityToken = st.IdentityToken
 
 	return nil
 }
