@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -40,12 +41,24 @@ func RegisterAuthRoutes(router fiber.Router) {
 	router.All("/sign-out", userAuthSignOut)
 }
 
-var sessionResponseHook iamserver.SessionResponseHook
+var (
+	sessionResponseHookMu sync.RWMutex
+	sessionResponseHook   iamserver.SessionResponseHook
+)
 
 // SetSessionResponseHook registers the application-specific session
 // response injector used by the session route.
 func SetSessionResponseHook(fn iamserver.SessionResponseHook) {
+	sessionResponseHookMu.Lock()
 	sessionResponseHook = fn
+	sessionResponseHookMu.Unlock()
+}
+
+func getSessionResponseHook() iamserver.SessionResponseHook {
+	sessionResponseHookMu.RLock()
+	fn := sessionResponseHook
+	sessionResponseHookMu.RUnlock()
+	return fn
 }
 
 // accessTokenCookie is the IAM access-token cookie name.
@@ -87,18 +100,20 @@ func userAuthSession(c fiber.Ctx) error {
 		slog.Warn("user-auth/session: Auth failed", "error", err)
 	}
 
-	if sessionResponseHook != nil {
-		rsp.Extras = sessionResponseHook(iamserver.AppVerifier.Session(c.Cookies(accessTokenCookie())))
+	if hook := getSessionResponseHook(); hook != nil {
+		rsp.Extras = hook(iamserver.AppVerifier.Session(c.Cookies(accessTokenCookie())))
 	}
 
 	if req.CurrentUrl != "" {
-		c.Cookie(&fiber.Cookie{
-			Name:     currentURLCookie(),
-			Value:    req.CurrentUrl,
-			Path:     "/",
-			HTTPOnly: true,
-			Expires:  time.Now().Add(1 * time.Hour),
-		})
+		if u, err := url.Parse(req.CurrentUrl); err == nil && sameSiteURL(u, c.Host()) {
+			c.Cookie(&fiber.Cookie{
+				Name:     currentURLCookie(),
+				Value:    req.CurrentUrl,
+				Path:     "/",
+				HTTPOnly: true,
+				Expires:  time.Now().Add(1 * time.Hour),
+			})
+		}
 	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
@@ -114,8 +129,17 @@ func userAuthSignIn(c fiber.Ctx) error {
 	signInURL := iamserver.UrlJoinPath(cfg.BaseURL, "/auth/sign-in") + "?app_id=" + cfg.AppId
 
 	cu := c.Query("current_url")
+	if cu != "" {
+		if u, err := url.Parse(cu); err != nil || !sameSiteURL(u, c.Host()) {
+			cu = ""
+		}
+	}
 	if cu == "" {
-		cu = c.Cookies(currentURLCookie())
+		if v := c.Cookies(currentURLCookie()); v != "" {
+			if u, err := url.Parse(v); err == nil && sameSiteURL(u, c.Host()) {
+				cu = v
+			}
+		}
 	}
 	if cu == "" {
 		if ref := c.Get("Referer"); ref != "" {
@@ -171,7 +195,9 @@ func userAuthCallback(c fiber.Ctx) error {
 
 	if urlCookie := c.Cookies(currentURLCookie()); urlCookie != "" {
 		deleteFiberCookie(c, currentURLCookie())
-		return c.Redirect().Status(fiber.StatusFound).To(urlCookie)
+		if u, err := url.Parse(urlCookie); err == nil && sameSiteURL(u, c.Host()) {
+			return c.Redirect().Status(fiber.StatusFound).To(urlCookie)
+		}
 	}
 
 	return c.Redirect().Status(fiber.StatusFound).To("/")
@@ -210,13 +236,16 @@ func deleteFiberCookie(c fiber.Ctx, name string) {
 }
 
 // sameSiteURL reports whether u belongs to the same host. Relative URLs (empty
-// host) are treated as same-origin. fiber equivalent of isSameSite.
+// scheme and host) are treated as same-origin unless protocol-relative ("//...").
 func sameSiteURL(u *url.URL, host string) bool {
 	if u == nil {
 		return false
 	}
+	if u.Scheme != "" && !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
 	if u.Host == "" {
-		return true
+		return !strings.HasPrefix(u.Path, "//")
 	}
 	return strings.EqualFold(u.Host, host)
 }

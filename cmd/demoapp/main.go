@@ -16,11 +16,13 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -117,13 +119,13 @@ func main() {
 
 func loadConfig(prefix string) error {
 	if prefix == "" {
-		prefix, _ = filepath.Abs(filepath.Dir(os.Args[0]) + "/..")
+		prefix, _ = filepath.Abs(filepath.Join(filepath.Dir(os.Args[0]), ".."))
 	}
 
-	configPath = filepath.Join(prefix, "etc/demoapp_config.toml")
+	configPath = filepath.Join(prefix, "etc", "demoapp_config.toml")
 
 	if err := htoml.DecodeFromFile(configPath, &cfg); err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("config decode warning", "error", err)
 		} else {
 			return err
@@ -152,7 +154,7 @@ type spaFileSystem struct {
 }
 
 func (sfs *spaFileSystem) Open(name string) (fs.File, error) {
-	name = strings.TrimPrefix(filepath.Clean(name), "/")
+	name = strings.TrimPrefix(path.Clean(name), "/")
 
 	if name == "" || name == "/" || name == "." {
 		name = "index.html"

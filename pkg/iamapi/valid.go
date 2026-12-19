@@ -16,14 +16,13 @@ package iamapi
 
 import (
 	"errors"
+	"fmt"
+	"net/mail"
 	"regexp"
-
-	"github.com/go-playground/locales/en"
-	ut "github.com/go-playground/universal-translator"
-	"github.com/go-playground/validator/v10"
-	en_translations "github.com/go-playground/validator/v10/translations/en"
+	"strings"
 )
 
+// Validator checks a string value and returns a descriptive error when invalid.
 type Validator func(string) error
 
 // dnsLabelRegexp matches a single RFC 1123 DNS label:
@@ -41,68 +40,99 @@ var permissionNameRegexp = regexp.MustCompile(
 )
 
 var (
-	UsernameValid Validator
+	UsernameValid = newAlphanumValidator("username", 3, 30)
 
-	RoleValid Validator
+	RoleValid = newAlphanumValidator("role", 2, 20)
 
-	AppIdValid Validator
+	AppIdValid = newAlphanumValidator("app_id", 8, 30)
 
 	ObjectIdValid = regexp.MustCompile("^[0-9a-f]{12,16}$")
 
-	EmailValid Validator
+	EmailValid Validator = validateEmail
 
-	// RFC 1123 DNS label
-	DNSLabelValid Validator
+	// DNSLabelValid validates an RFC 1123 DNS label (3..63 chars).
+	DNSLabelValid = newRegexpValidator("dns label", 3, 63, dnsLabelRegexp)
 
-	// Permission name: dot-separated DNS labels (e.g. sys.user.read)
-	PermissionNameValid Validator
-
-	validate = validator.New()
-
-	trans ut.Translator
+	// PermissionNameValid validates dot-separated DNS labels (e.g. sys.user.read).
+	PermissionNameValid = newRegexpValidator("permission name", 3, 253, permissionNameRegexp)
 )
 
-func init() {
-
-	var (
-		en  = en.New()
-		uni = ut.New(en, en)
-	)
-
-	trans, _ = uni.GetTranslator("en")
-
-	en_translations.RegisterDefaultTranslations(validate, trans)
-
-	//
-	UsernameValid = newValidator("required,min=3,max=30,alphanum")
-
-	RoleValid = newValidator("required,min=2,max=20,alphanum")
-
-	EmailValid = newValidator("required,email")
-
-	AppIdValid = newValidator("required,min=8,max=30,alphanum")
-
-	// Register custom RFC 1123 label validator
-	validate.RegisterValidation("dns_label", func(fl validator.FieldLevel) bool {
-		return dnsLabelRegexp.MatchString(fl.Field().String())
-	})
-
-	DNSLabelValid = newValidator("required,dns_label,min=3,max=63")
-
-	// Register permission name validator: dot-separated DNS labels
-	validate.RegisterValidation("permission_name", func(fl validator.FieldLevel) bool {
-		return permissionNameRegexp.MatchString(fl.Field().String())
-	})
-
-	PermissionNameValid = newValidator("required,permission_name,min=3,max=253")
+func isASCIIAlnum(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
-func newValidator(rule string) Validator {
-	return func(str string) error {
-		if err := validate.Var(str, rule); err != nil {
-			errs := err.(validator.ValidationErrors)
-			return errors.New(errs[0].Translate(trans))
+func newAlphanumValidator(field string, minLen, maxLen int) Validator {
+	return func(s string) error {
+		if s == "" {
+			return fmt.Errorf("%s is required", field)
+		}
+		if len(s) < minLen {
+			return fmt.Errorf("%s must be at least %d characters in length", field, minLen)
+		}
+		if len(s) > maxLen {
+			return fmt.Errorf("%s must be a maximum of %d characters in length", field, maxLen)
+		}
+		if !isASCIIAlnum(s) {
+			return fmt.Errorf("%s can only contain alphanumeric characters", field)
 		}
 		return nil
 	}
+}
+
+func newRegexpValidator(field string, minLen, maxLen int, re *regexp.Regexp) Validator {
+	return func(s string) error {
+		if s == "" {
+			return fmt.Errorf("%s is required", field)
+		}
+		if len(s) < minLen {
+			return fmt.Errorf("%s must be at least %d characters in length", field, minLen)
+		}
+		if len(s) > maxLen {
+			return fmt.Errorf("%s must be a maximum of %d characters in length", field, maxLen)
+		}
+		if !re.MatchString(s) {
+			return fmt.Errorf("%s format is invalid", field)
+		}
+		return nil
+	}
+}
+
+func validateEmail(s string) error {
+	if s == "" {
+		return errors.New("email is required")
+	}
+	if len(s) > 254 {
+		return errors.New("email must be a valid email address")
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= ' ' || c == 0x7f || c == '<' || c == '>' {
+			return errors.New("email must be a valid email address")
+		}
+	}
+
+	addr, err := mail.ParseAddress(s)
+	if err != nil || addr.Name != "" || addr.Address != s {
+		return errors.New("email must be a valid email address")
+	}
+
+	local, domain, ok := strings.Cut(s, "@")
+	if !ok || len(local) == 0 || len(local) > 64 || len(domain) < 3 {
+		return errors.New("email must be a valid email address")
+	}
+	if !strings.Contains(domain, ".") ||
+		strings.HasPrefix(domain, ".") ||
+		strings.HasSuffix(domain, ".") ||
+		strings.Contains(domain, "..") {
+		return errors.New("email must be a valid email address")
+	}
+
+	return nil
 }

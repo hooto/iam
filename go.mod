@@ -3,16 +3,13 @@ module github.com/hooto/iam/v2
 go 1.26.0
 
 require (
-	github.com/go-playground/locales v0.14.2
-	github.com/go-playground/universal-translator v0.18.2
-	github.com/go-playground/validator/v10 v10.30.6
 	github.com/gofiber/fiber/v3 v3.8.0
 	github.com/google/uuid v1.6.0
 	github.com/hooto/htoml4g v0.9.5
 	github.com/hooto/httpsrv/v2 v2.0.0
-	github.com/lessos/lessgo v1.0.1
 	github.com/lynkdb/kvgo/v2 v2.0.19
 	github.com/sysinner/innerstack/v2 v2.0.0-beta.1
+	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
 )
 
@@ -35,6 +32,9 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.17 // indirect
 	github.com/getsentry/sentry-go v0.50.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
+	github.com/go-playground/locales v0.14.2 // indirect
+	github.com/go-playground/universal-translator v0.18.2 // indirect
+	github.com/go-playground/validator/v10 v10.30.6 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/gofiber/schema v1.11.3 // indirect
 	github.com/gofiber/utils/v2 v2.6.6 // indirect
@@ -71,7 +71,6 @@ require (
 	github.com/valyala/fasthttp v1.83.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	github.com/zeebo/xxh3 v1.2.1 // indirect
-	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect

@@ -16,12 +16,13 @@ package user
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -50,7 +51,7 @@ func AccessKeyEntry(ctx httpsrv.Ctx) error {
 	}
 
 	var ak inauth.AccessKey
-	if rs := data.Data.NewReader(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&ak)
 	}
 
@@ -83,8 +84,8 @@ func AccessKeyList(ctx httpsrv.Ctx) error {
 	defer ctx.JSON(&rsp)
 
 	k1 := iamapi.NsAccessKey(u.Name, "")
-	k2 := iamapi.NsAccessKey(u.Name, "zzzzzzzz")
-	if rs := data.Data.NewRanger(k1, k2).
+	k2 := store.PrefixEnd(k1)
+	if rs := store.DB.NewRanger(k1, k2).
 		SetLimit(int64(accessKeyLimit)).Exec(); rs.OK() {
 		for _, v := range rs.Items {
 			var ak inauth.AccessKey
@@ -153,7 +154,7 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 	} else {
 		// update existing access key
 		var existing inauth.AccessKey
-		if rs := data.Data.NewReader(
+		if rs := store.DB.NewReader(
 			iamapi.NsAccessKey(u.Name, req.Id)).Exec(); rs.OK() {
 			rs.Item().JsonDecode(&existing)
 		}
@@ -166,10 +167,10 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 
 	// enforce access key count limit on create
 	if req.Id == "" {
-		if rs := data.Data.NewRanger(
-			iamapi.NsAccessKey(u.Name, ""), iamapi.NsAccessKey(u.Name, "")).
-			SetLimit(int64(accessKeyLimit + 1)).Exec(); rs.OK() {
-			if len(rs.Items) > accessKeyLimit {
+		k1 := iamapi.NsAccessKey(u.Name, "")
+		if rs := store.DB.NewRanger(k1, store.PrefixEnd(k1)).
+			SetLimit(int64(accessKeyLimit)).Exec(); rs.OK() {
+			if len(rs.Items) >= accessKeyLimit {
 				rsp.Status = inauth.NewServiceStatus("400",
 					fmt.Sprintf("Num Out Range (%d)", accessKeyLimit))
 				return nil
@@ -190,7 +191,7 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 		}
 	}
 
-	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, prev.Id), nil).SetJsonValue(prev).
+	if rs := store.DB.NewWriter(iamapi.NsAccessKey(u.Name, prev.Id), nil).SetJsonValue(prev).
 		Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
 		item := &inauth.AccessKey{
@@ -206,7 +207,7 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 		if req.Id == "" {
 			rsp.AccessKeyExport = prev.Export()
 		}
-		data.UserKeyMgr.Set(prev)
+		store.UserKeyMgr.Set(prev)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error "+rs.ErrorMessage())
 	}
@@ -234,9 +235,9 @@ func AccessKeyDelete(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	if rs := data.Data.NewDeleter(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
+	if rs := store.DB.NewDeleter(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		data.UserKeyMgr.Del(id)
+		store.UserKeyMgr.Del(id)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error")
 	}
@@ -268,7 +269,7 @@ func AccessKeyBind(ctx httpsrv.Ctx) error {
 	}
 
 	var ak inauth.AccessKey
-	if rs := data.Data.NewReader(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&ak)
 	}
 
@@ -277,19 +278,19 @@ func AccessKeyBind(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	ar := strings.Split(bname, "=")
-	if len(ar) != 2 {
+	k, v, ok := strings.Cut(bname, "=")
+	if !ok || strings.Contains(v, "=") {
 		rsp.Status = inauth.NewServiceStatus("400", "Invalid Bound Value")
 		return nil
 	}
 
-	scope := strings.TrimSpace(ar[0]) + "=" + strings.TrimSpace(ar[1])
+	scope := strings.TrimSpace(k) + "=" + strings.TrimSpace(v)
 	scopeSet(&ak.Scopes, scope)
 
-	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(&ak).
+	if rs := store.DB.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(&ak).
 		Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		data.UserKeyMgr.Set(&ak)
+		store.UserKeyMgr.Set(&ak)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error")
 	}
@@ -317,7 +318,7 @@ func AccessKeyUnbind(ctx httpsrv.Ctx) error {
 	}
 
 	var ak inauth.AccessKey
-	if rs := data.Data.NewReader(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAccessKey(u.Name, id)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&ak)
 	}
 
@@ -326,23 +327,23 @@ func AccessKeyUnbind(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	ar := strings.Split(bname, "=")
-	if len(ar) > 2 {
+	k, v, ok := strings.Cut(bname, "=")
+	if ok && strings.Contains(v, "=") {
 		rsp.Status = inauth.NewServiceStatus("400", "Invalid Bound Value")
 		return nil
 	}
 
-	name := strings.TrimSpace(ar[0])
+	name := strings.TrimSpace(k)
 	if name == "" {
 		rsp.Status = inauth.NewServiceStatus("400", "Invalid Bound Value")
 		return nil
 	}
 	scopeDel(&ak.Scopes, name)
 
-	if rs := data.Data.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(&ak).
+	if rs := store.DB.NewWriter(iamapi.NsAccessKey(u.Name, ak.Id), nil).SetJsonValue(&ak).
 		Exec(); rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
-		data.UserKeyMgr.Set(&ak)
+		store.UserKeyMgr.Set(&ak)
 	} else {
 		rsp.Status = inauth.NewServiceStatus("500", "IO Error")
 	}
@@ -351,13 +352,8 @@ func AccessKeyUnbind(ctx httpsrv.Ctx) error {
 
 // scopeSet adds a scope to the list if not already present.
 func scopeSet(scopes *[]string, s string) {
-	if scopes == nil || s == "" {
+	if scopes == nil || s == "" || slices.Contains(*scopes, s) {
 		return
-	}
-	for _, v := range *scopes {
-		if v == s {
-			return
-		}
 	}
 	*scopes = append(*scopes, s)
 }
@@ -367,13 +363,8 @@ func scopeDel(scopes *[]string, prefix string) {
 	if scopes == nil || prefix == "" {
 		return
 	}
-	n := 0
-	for _, v := range *scopes {
-		if strings.HasPrefix(v, prefix+"=") || v == prefix {
-			continue
-		}
-		(*scopes)[n] = v
-		n++
-	}
-	*scopes = (*scopes)[:n]
+	pfx := prefix + "="
+	*scopes = slices.DeleteFunc(*scopes, func(v string) bool {
+		return v == prefix || strings.HasPrefix(v, pfx)
+	})
 }

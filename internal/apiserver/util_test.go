@@ -3,6 +3,9 @@ package apiserver
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,17 +13,17 @@ import (
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
 func setupSessionTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, *inauth.AccessKey) {
 	t.Helper()
 
-	prevData := data.Data
-	prevServer := data.ServerKeyMgr
-	prevUser := data.UserKeyMgr
-	prevApp := data.AppKeyMgr
+	prevDB := store.DB
+	prevServer := store.ServerKeyMgr
+	prevUser := store.UserKeyMgr
+	prevApp := store.AppKeyMgr
 
 	c, err := kvrep.NewReplica(&storage.Options{
 		DataDirectory: t.TempDir(),
@@ -29,10 +32,10 @@ func setupSessionTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, *i
 		t.Fatalf("open test replica: %v", err)
 	}
 
-	data.Data = c
-	data.ServerKeyMgr = inauth.NewAccessKeyManager()
-	data.UserKeyMgr = inauth.NewAccessKeyManager()
-	data.AppKeyMgr = inauth.NewAccessKeyManager()
+	store.DB = c
+	store.ServerKeyMgr = inauth.NewAccessKeyManager()
+	store.UserKeyMgr = inauth.NewAccessKeyManager()
+	store.AppKeyMgr = inauth.NewAccessKeyManager()
 
 	serverAK := &inauth.AccessKey{
 		Id:     "srv00001",
@@ -54,16 +57,16 @@ func setupSessionTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, *i
 		State:  inauth.AccessKey_State_Active,
 	}
 
-	data.ServerKeyMgr.Set(serverAK)
-	data.UserKeyMgr.Set(userAK)
-	data.AppKeyMgr.Set(appAK)
+	store.ServerKeyMgr.Set(serverAK)
+	store.UserKeyMgr.Set(userAK)
+	store.AppKeyMgr.Set(appAK)
 
 	t.Cleanup(func() {
 		_ = c.Close()
-		data.Data = prevData
-		data.ServerKeyMgr = prevServer
-		data.UserKeyMgr = prevUser
-		data.AppKeyMgr = prevApp
+		store.DB = prevDB
+		store.ServerKeyMgr = prevServer
+		store.UserKeyMgr = prevUser
+		store.AppKeyMgr = prevApp
 	})
 
 	return serverAK, userAK, appAK
@@ -109,7 +112,7 @@ func TestVerifySessionToken(t *testing.T) {
 		Status:  iamapi.UserStatusBanned,
 		Updated: now,
 	}
-	if !data.UserSet(activeUser) || !data.UserSet(bannedUser) {
+	if !store.UserSet(activeUser) || !store.UserSet(bannedUser) {
 		t.Fatal("seed users failed")
 	}
 
@@ -119,39 +122,42 @@ func TestVerifySessionToken(t *testing.T) {
 			IdentityToken: &inauth.IdentityToken{Roles: []string{iamapi.Role_User}},
 		}
 		key := iamapi.NsUserSession(at.Claims.Jti, uint32(at.Claims.Exp))
-		if rs := data.Data.NewWriter(key, nil).SetJsonValue(st).Exec(); !rs.OK() {
+		if rs := store.DB.NewWriter(key, nil).SetJsonValue(st).Exec(); !rs.OK() {
 			t.Fatalf("write session: %s", rs.ErrorMessage())
 		}
 	}
 
 	// 1. Valid 7-day token issued 1 hour ago (beyond 60s iat window).
-	validRaw, validAT := makeSessionToken(t, data.ServerKeyMgr, serverAK.Id, "testactive", "jti-valid", now-3600, now+86400*7)
+	validRaw, validAT := makeSessionToken(t, store.ServerKeyMgr, serverAK.Id, "testactive", "jti-valid", now-3600, now+86400*7)
 	writeSession(validAT)
 
 	// 2. Forged with user access key claiming active user.
-	userForgedRaw, userForgedAT := makeSessionToken(t, data.UserKeyMgr, userAK.Id, "testactive", "jti-user-forged", now, now+3600)
+	userForgedRaw, userForgedAT := makeSessionToken(t, store.UserKeyMgr, userAK.Id, "testactive", "jti-user-forged", now, now+3600)
 	writeSession(userForgedAT)
 
 	// 3. Forged with app secret key claiming active user.
-	appForgedRaw, appForgedAT := makeSessionToken(t, data.AppKeyMgr, appAK.Id, "testactive", "jti-app-forged", now, now+3600)
+	appForgedRaw, appForgedAT := makeSessionToken(t, store.AppKeyMgr, appAK.Id, "testactive", "jti-app-forged", now, now+3600)
 	writeSession(appForgedAT)
 
 	// 4. Expired token.
-	expiredRaw, expiredAT := makeSessionToken(t, data.ServerKeyMgr, serverAK.Id, "testactive", "jti-expired", now-7200, now-10)
+	expiredRaw, expiredAT := makeSessionToken(t, store.ServerKeyMgr, serverAK.Id, "testactive", "jti-expired", now-7200, now-10)
 	writeSession(expiredAT)
 
 	// 5. Logged-out session (no DB entry).
-	loggedOutRaw, _ := makeSessionToken(t, data.ServerKeyMgr, serverAK.Id, "testactive", "jti-logged-out", now, now+3600)
+	loggedOutRaw, _ := makeSessionToken(t, store.ServerKeyMgr, serverAK.Id, "testactive", "jti-logged-out", now, now+3600)
 
 	// 6. Banned user session.
-	bannedRaw, bannedAT := makeSessionToken(t, data.ServerKeyMgr, serverAK.Id, "testbanned", "jti-banned", now, now+3600)
+	bannedRaw, bannedAT := makeSessionToken(t, store.ServerKeyMgr, serverAK.Id, "testbanned", "jti-banned", now, now+3600)
 	writeSession(bannedAT)
 
-	// 7. Tampered signature.
-	tamperedRaw := validRaw[:len(validRaw)-1] + "X"
-	if tamperedRaw == validRaw {
-		tamperedRaw = validRaw[:len(validRaw)-1] + "Y"
+	// 7. Tampered signature (flip a byte well before the trailing base64
+	// padding bits, which RawURLEncoding.DecodeString ignores).
+	sigStart := len(validRaw) - 10
+	tamperedChar := "X"
+	if validRaw[sigStart] == 'X' {
+		tamperedChar = "Y"
 	}
+	tamperedRaw := validRaw[:sigStart] + tamperedChar + validRaw[sigStart+1:]
 
 	// 8. alg=none token.
 	algNoneRaw := makeAlgNoneToken("testactive", "jti-valid", now+3600)
@@ -187,5 +193,88 @@ func TestVerifySessionToken(t *testing.T) {
 				t.Fatalf("unexpected result: st=%v u=%v", st, u)
 			}
 		})
+	}
+}
+
+func TestRemoteAddr(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "ipv4 with port", in: "192.0.2.10:12345", want: "192.0.2.10"},
+		{name: "ipv6 with port", in: "[::1]:8080", want: "::1"},
+		{name: "bare ipv4", in: "198.51.100.5", want: "198.51.100.5"},
+		{name: "bare ipv6", in: "2001:db8::1", want: "2001:db8::1"},
+		{name: "empty fallback", in: "", want: "127.0.0.1"},
+		{name: "invalid fallback", in: "not-an-addr", want: "127.0.0.1"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RemoteAddr(tc.in); got != tc.want {
+				t.Fatalf("RemoteAddr(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExtractRequestToken(t *testing.T) {
+	tests := []struct {
+		name   string
+		cookie string
+		auth   string
+		want   string
+	}{
+		{name: "cookie wins over bearer", cookie: "ck-tok", auth: "Bearer hdr-tok", want: "ck-tok"},
+		{name: "bearer header", auth: "Bearer hdr-tok", want: "hdr-tok"},
+		{name: "non-bearer header rejected", auth: "Basic abc123", want: ""},
+		{name: "empty request", want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tc.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: inauth.AppHttpHeaderKey, Value: tc.cookie})
+			}
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			if got := ExtractRequestToken(req); got != tc.want {
+				t.Fatalf("ExtractRequestToken() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if got := ExtractRequestToken(nil); got != "" {
+		t.Fatalf("ExtractRequestToken(nil) = %q, want empty", got)
+	}
+}
+
+func TestResolveAppPermissions(t *testing.T) {
+	app := &iamapi.AppInstance{
+		ID:   "app1",
+		User: "owner",
+		Permissions: []*iamapi.AppPermission{
+			{Permission: "read", Roles: []string{"user", "guest"}},
+			{Permission: "read", Roles: []string{"sa"}},
+			{Permission: "write", Roles: []string{"user"}},
+			{Permission: "admin", Roles: []string{"sa"}},
+			nil,
+		},
+	}
+
+	if got := ResolveAppPermissions(app, "owner", []string{"guest"}); !slices.Equal(got, []string{"read", "write", "admin"}) {
+		t.Fatalf("owner perms = %v, want [read write admin]", got)
+	}
+	if got := ResolveAppPermissions(app, "alice", []string{"user"}); !slices.Equal(got, []string{"read", "write"}) {
+		t.Fatalf("user perms = %v, want [read write]", got)
+	}
+	if got := ResolveAppPermissions(app, "bob", []string{"guest"}); !slices.Equal(got, []string{"read"}) {
+		t.Fatalf("guest perms = %v, want [read]", got)
+	}
+	if got := ResolveAppPermissions(nil, "owner", []string{"sa"}); got != nil {
+		t.Fatalf("nil app perms = %v, want nil", got)
 	}
 }

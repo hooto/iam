@@ -19,8 +19,6 @@ import (
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
 
-const accessKeyLimit = 20
-
 type AccessKey_ListRequest struct {
 	AccessToken string `json:"access_token,omitempty"`
 }
@@ -31,22 +29,12 @@ type AccessKey_ListResponse struct {
 }
 
 func AccessKey_List(c httpsrv.Ctx) error {
+	if authAdmin(c) == nil {
+		return nil
+	}
 
 	var rsp AccessKey_ListResponse
 	defer c.JSON(&rsp)
-
-	// k1 := iamapi.NsAccessKey("", "")
-	// k2 := iamapi.NsAccessKey("", "")
-	// if rs := data.Data.NewRanger(k1, k2).
-	// 	SetLimit(int64(accessKeyLimit)).Exec(); rs.OK() {
-	// 	for _, v := range rs.Items {
-	// 		var ak inauth.AccessKey
-	// 		if err := v.JsonDecode(&ak); err == nil &&
-	// 			ak.State != inauth.AccessKey_State_Disable {
-	// 			rsp.Items = append(rsp.Items, &ak)
-	// 		}
-	// 	}
-	// }
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 

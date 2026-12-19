@@ -32,14 +32,14 @@ var iamHttpClient = &http.Client{
 }
 
 // iamPost sends a JSON POST to an IAM endpoint and decodes the response.
-func iamPost(baseUrl string, endpoint string, auth string, reqBody interface{}, rspBody interface{}) error {
+func iamPost(baseUrl string, endpoint string, auth string, reqBody any, rspBody any) error {
+	iamURL := UrlJoinPath(baseUrl, endpoint)
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return err
+	}
 
-	var (
-		iamURL  = UrlJoinPath(baseUrl, endpoint)
-		body, _ = json.Marshal(reqBody)
-	)
-
-	req, err := http.NewRequest("POST", iamURL, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, iamURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -68,9 +68,14 @@ func iamPost(baseUrl string, endpoint string, auth string, reqBody interface{}, 
 		Status inauth.ServiceStatus `json:"status"`
 	}
 	var holder statusHolder
-	json.Unmarshal(respBytes, &holder)
+	if err := json.Unmarshal(respBytes, &holder); err != nil {
+		return err
+	}
 	if holder.Status.Code != "200" {
-		return errors.New(holder.Status.Message)
+		if holder.Status.Message != "" {
+			return errors.New(holder.Status.Message)
+		}
+		return errors.New("iam request failed")
 	}
 
 	return nil
@@ -82,15 +87,18 @@ func UrlJoinPath(basePath, addon string) string {
 }
 
 // isSameSite reports whether the given URL belongs to the same host as the
-// incoming HTTP request. It validates Referer-based redirects to mitigate
-// open-redirect attacks. Relative URLs with an empty host are treated as
-// same-origin and considered safe.
+// incoming HTTP request. It validates redirect targets to mitigate open-redirect
+// and non-HTTP scheme attacks. Relative paths without a scheme or host are
+// treated as same-origin unless they are protocol-relative ("//...").
 func isSameSite(u *url.URL, r *http.Request) bool {
 	if u == nil || r == nil {
 		return false
 	}
+	if u.Scheme != "" && !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
 	if u.Host == "" {
-		return true
+		return !strings.HasPrefix(u.Path, "//")
 	}
 	return strings.EqualFold(u.Host, r.Host)
 }

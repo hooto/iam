@@ -31,6 +31,18 @@ type SessionResponse struct {
 	IdentityToken *inauth.IdentityToken `json:"identity_token,omitempty"`
 }
 
+// resolveSessionToken returns bodyToken if non-empty, otherwise falls back to
+// the HTTP-only session cookie.
+func resolveSessionToken(ctx httpsrv.Ctx, bodyToken string) string {
+	if bodyToken != "" {
+		return bodyToken
+	}
+	if cookie, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey); err == nil {
+		return cookie.Value
+	}
+	return ""
+}
+
 // Session retrieves the current user session info including identity token.
 func Session(ctx httpsrv.Ctx) error {
 
@@ -40,19 +52,15 @@ func Session(ctx httpsrv.Ctx) error {
 	)
 	defer ctx.JSON(&rsp)
 
-	ctx.Bind(&req)
+	_ = ctx.Bind(&req)
 
-	if req.AccessToken == "" {
-		// fallback to http-only cookie
-		cookie, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey)
-		if err != nil || cookie.Value == "" {
-			rsp.Status = inauth.NewServiceStatus("401", "access token not found")
-			return nil
-		}
-		req.AccessToken = cookie.Value
+	tokenStr := resolveSessionToken(ctx, req.AccessToken)
+	if tokenStr == "" {
+		rsp.Status = inauth.NewServiceStatus("401", "access token not found")
+		return nil
 	}
 
-	st, _, err := apiserver.VerifySessionToken(req.AccessToken)
+	st, _, err := apiserver.VerifySessionToken(tokenStr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "invalid access token : "+err.Error())
 		return nil

@@ -16,6 +16,7 @@ package iamserver
 
 import (
 	"log/slog"
+	"sync"
 
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
@@ -52,12 +53,24 @@ type UserAuthSessionResponse struct {
 // Return nil to add nothing.
 type SessionResponseHook func(sess UserSession) map[string]any
 
-var sessionResponseHook SessionResponseHook
+var (
+	sessionResponseHookMu sync.RWMutex
+	sessionResponseHook   SessionResponseHook
+)
 
 // SetSessionResponseHook registers the application-specific session
 // response injector used by the session route.
 func SetSessionResponseHook(fn SessionResponseHook) {
+	sessionResponseHookMu.Lock()
 	sessionResponseHook = fn
+	sessionResponseHookMu.Unlock()
+}
+
+func getSessionResponseHook() SessionResponseHook {
+	sessionResponseHookMu.RLock()
+	fn := sessionResponseHook
+	sessionResponseHookMu.RUnlock()
+	return fn
 }
 
 // ExchangeAuthCode calls IAM to exchange an auth code for access_token.
@@ -91,7 +104,7 @@ func ExchangeAuthCode(aac *AppAuthConfig, code string) (*AuthCodeResult, error) 
 		slog.Error("ExchangeAuthCode: request failed", "error", err)
 		return nil, err
 	}
-	slog.Info("ExchangeAuthCode: response", "body", rsp)
+	slog.Info("ExchangeAuthCode: ok", "status", rsp.Status.Code)
 	return &AuthCodeResult{
 		AccessToken:   rsp.AccessToken,
 		IdentityToken: rsp.IdentityToken,

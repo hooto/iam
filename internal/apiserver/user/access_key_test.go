@@ -13,7 +13,7 @@ import (
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -71,9 +71,9 @@ func (c *userTestCtx) Next() error                                      { return
 func setupUserTestEnv(t *testing.T) string {
 	t.Helper()
 
-	prevData := data.Data
-	prevServer := data.ServerKeyMgr
-	prevUser := data.UserKeyMgr
+	prevDB := store.DB
+	prevServer := store.ServerKeyMgr
+	prevUser := store.UserKeyMgr
 
 	c, err := kvrep.NewReplica(&storage.Options{
 		DataDirectory: t.TempDir(),
@@ -82,19 +82,19 @@ func setupUserTestEnv(t *testing.T) string {
 		t.Fatalf("open test replica: %v", err)
 	}
 
-	data.Data = c
-	data.ServerKeyMgr = inauth.NewAccessKeyManager()
-	data.UserKeyMgr = inauth.NewAccessKeyManager()
+	store.DB = c
+	store.ServerKeyMgr = inauth.NewAccessKeyManager()
+	store.UserKeyMgr = inauth.NewAccessKeyManager()
 
 	serverAK := &inauth.AccessKey{
 		Id:     "srv00001",
 		Secret: "server-secret-0123456789abcdef012345",
 		State:  inauth.AccessKey_State_Active,
 	}
-	data.ServerKeyMgr.Set(serverAK)
+	store.ServerKeyMgr.Set(serverAK)
 
 	now := time.Now().Unix()
-	if !data.UserSet(&iamapi.User{
+	if !store.UserSet(&iamapi.User{
 		Name:    "akuser",
 		Roles:   []string{iamapi.Role_User},
 		Status:  iamapi.UserStatusActive,
@@ -109,7 +109,7 @@ func setupUserTestEnv(t *testing.T) string {
 	at.Claims.Jti = "jti-ak-1"
 	at.Claims.Iat = now
 	at.Claims.Exp = now + 3600
-	sessionToken, err := at.SignToken(data.ServerKeyMgr)
+	sessionToken, err := at.SignToken(store.ServerKeyMgr)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -117,15 +117,15 @@ func setupUserTestEnv(t *testing.T) string {
 		AccessToken:   at,
 		IdentityToken: &inauth.IdentityToken{Roles: []string{iamapi.Role_User}},
 	}
-	if rs := data.Data.NewWriter(iamapi.NsUserSession(at.Claims.Jti, uint32(at.Claims.Exp)), nil).SetJsonValue(st).Exec(); !rs.OK() {
+	if rs := store.DB.NewWriter(iamapi.NsUserSession(at.Claims.Jti, uint32(at.Claims.Exp)), nil).SetJsonValue(st).Exec(); !rs.OK() {
 		t.Fatalf("write session: %s", rs.ErrorMessage())
 	}
 
 	t.Cleanup(func() {
 		_ = c.Close()
-		data.Data = prevData
-		data.ServerKeyMgr = prevServer
-		data.UserKeyMgr = prevUser
+		store.DB = prevDB
+		store.ServerKeyMgr = prevServer
+		store.UserKeyMgr = prevUser
 	})
 
 	return sessionToken
@@ -191,7 +191,7 @@ func TestAccessKeySet_StateValidationAndDisable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parse token: %v", err)
 				}
-				if _, err := parsed.Verify(data.UserKeyMgr); err == nil {
+				if _, err := parsed.Verify(store.UserKeyMgr); err == nil {
 					t.Fatal("disabled access key unexpectedly passed Verify")
 				}
 
@@ -221,7 +221,7 @@ func TestAccessKeySet_StateValidationAndDisable(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parse token: %v", err)
 				}
-				if _, err := parsed.Verify(data.UserKeyMgr); err != nil {
+				if _, err := parsed.Verify(store.UserKeyMgr); err != nil {
 					t.Fatalf("re-enabled access key failed Verify: %v", err)
 				}
 			}

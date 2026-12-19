@@ -15,6 +15,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
@@ -30,7 +31,6 @@ const (
 )
 
 var (
-	err             error
 	VersionHash     = Version
 	Prefix          = "/opt/hooto/iam"
 	AllowUserSignUp = false
@@ -77,18 +77,20 @@ func (it *ConfigCommon) reset() {
 	}
 }
 
-func Setup(prefix string) error {
-
+func resolvePrefix(prefix string) string {
 	if prefix != "" {
-		Prefix = filepath.Clean(prefix)
-	} else {
-		Prefix, _ = filepath.Abs(filepath.Dir(os.Args[0]) + "/..")
+		return filepath.Clean(prefix)
 	}
+	abs, _ := filepath.Abs(filepath.Join(filepath.Dir(os.Args[0]), ".."))
+	return abs
+}
 
-	configFilePath = Prefix + "/etc/iam_config.toml"
+func Setup(prefix string) error {
+	Prefix = resolvePrefix(prefix)
+	configFilePath = filepath.Join(Prefix, "etc", "iam_config.toml")
 
 	if err := htoml.DecodeFromFile(configFilePath, Config); err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -99,12 +101,7 @@ func Setup(prefix string) error {
 }
 
 func SetupConfig(prefix string, cfg *ConfigCommon) error {
-
-	if prefix != "" {
-		Prefix = filepath.Clean(prefix)
-	} else {
-		Prefix, _ = filepath.Abs(filepath.Dir(os.Args[0]) + "/..")
-	}
+	Prefix = resolvePrefix(prefix)
 
 	if cfg == nil {
 		cfg = &ConfigCommon{}

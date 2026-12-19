@@ -27,8 +27,8 @@ import (
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
-	"github.com/hooto/iam/v2/internal/util"
+	"github.com/hooto/iam/v2/internal/imaging"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -55,7 +55,7 @@ func ProfileEntry(ctx httpsrv.Ctx) error {
 
 	// profile extras
 	var profile iamapi.UserProfile
-	if rs := data.Data.NewReader(iamapi.NsUserProfile(u.Name)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUserProfile(u.Name)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&profile)
 	}
 
@@ -118,21 +118,21 @@ func ProfileSet(ctx httpsrv.Ctx) error {
 
 	u.DisplayName = req.DisplayName
 	u.Updated = time.Now().Unix()
-	if !data.UserSet(u) {
+	if !store.UserSet(u) {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}
 
 	// update profile extras
 	var profile iamapi.UserProfile
-	if rs := data.Data.NewReader(iamapi.NsUserProfile(u.Name)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUserProfile(u.Name)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&profile)
 	}
 
 	profile.Birthday = req.Birthday
 	profile.About = req.About
 
-	data.Data.NewWriter(iamapi.NsUserProfile(u.Name), nil).SetJsonValue(profile).Exec()
+	store.DB.NewWriter(iamapi.NsUserProfile(u.Name), nil).SetJsonValue(profile).Exec()
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 	return nil
@@ -165,36 +165,35 @@ func ProfilePhotoSet(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	img64 := strings.SplitAfter(req.Data, ";base64,")
-	if len(img64) != 2 {
+	_, payload, ok := strings.Cut(req.Data, ";base64,")
+	if !ok {
 		rsp.Status = inauth.NewServiceStatus("400", "Bad Request")
 		return nil
 	}
 
 	// decode and resize image
-	imgReader := base64.NewDecoder(base64.StdEncoding, strings.NewReader(img64[1]))
+	imgReader := base64.NewDecoder(base64.StdEncoding, strings.NewReader(payload))
 	imgSrc, _, err := image.Decode(imgReader)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("400", err.Error())
 		return nil
 	}
 
-	imgNew := util.Thumbnail(imgSrc, 96, 96)
+	imgNew := imaging.Thumbnail(imgSrc, 96, 96)
 	if imgNew == nil {
 		rsp.Status = inauth.NewServiceStatus("400", "Invalid image dimensions")
 		return nil
 	}
 
-	var buf []byte
-	imgBuf := bytes.NewBuffer(buf)
-	if err := png.Encode(imgBuf, imgNew); err != nil {
+	var imgBuf bytes.Buffer
+	if err := png.Encode(&imgBuf, imgNew); err != nil {
 		rsp.Status = inauth.NewServiceStatus("500", err.Error())
 		return nil
 	}
 
 	// load or create profile
 	var profile iamapi.UserProfile
-	if rs := data.Data.NewReader(iamapi.NsUserProfile(u.Name)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUserProfile(u.Name)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&profile)
 	}
 
@@ -207,7 +206,7 @@ func ProfilePhotoSet(ctx httpsrv.Ctx) error {
 	profile.Photo = "data:image/png;base64," + base64.StdEncoding.EncodeToString(imgBuf.Bytes())
 	profile.PhotoSource = req.Data
 
-	data.Data.NewWriter(iamapi.NsUserProfile(u.Name), nil).SetJsonValue(profile).Exec()
+	store.DB.NewWriter(iamapi.NsUserProfile(u.Name), nil).SetJsonValue(profile).Exec()
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 	return nil

@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/hooto/httpsrv/v2"
-	"github.com/lessos/lessgo/pass"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/password"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -60,20 +60,20 @@ func PassSet(ctx httpsrv.Ctx) error {
 	}
 
 	if auth := u.Keys.Get(iamapi.UserKeyDefault); auth == nil ||
-		!pass.Check(req.CurrentPassword, auth.String()) {
+		!password.Verify(req.CurrentPassword, auth.String()) {
 		rsp.Status = inauth.NewServiceStatus("400", "Current Password can not match")
 		return nil
 	}
 
 	u.Updated = time.Now().Unix()
-	authKey, err := pass.HashDefault(req.NewPassword)
+	authKey, err := password.Hash(req.NewPassword)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}
 	u.Keys.Set(iamapi.UserKeyDefault, authKey)
 
-	if !data.UserSet(u) {
+	if !store.UserSet(u) {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}
@@ -118,14 +118,14 @@ func EmailSet(ctx httpsrv.Ctx) error {
 	}
 
 	if auth := u.Keys.Get(iamapi.UserKeyDefault); auth == nil ||
-		!pass.Check(req.Auth, auth.String()) {
+		!password.Verify(req.Auth, auth.String()) {
 		rsp.Status = inauth.NewServiceStatus("400", "Password can not match")
 		return nil
 	}
 
 	u.Email = email
 	u.Updated = time.Now().Unix()
-	if !data.UserSet(u) {
+	if !store.UserSet(u) {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}

@@ -64,18 +64,20 @@ func UserAuthSession(ctx httpsrv.Ctx) error {
 
 	// Let the host application inject its own business-logic fields
 	// (e.g. ui_mgr_allow) into the response.
-	if sessionResponseHook != nil {
-		rsp.Extras = sessionResponseHook(AppVerifier.Session(ctx.Request()))
+	if hook := getSessionResponseHook(); hook != nil {
+		rsp.Extras = hook(AppVerifier.Session(ctx.Request()))
 	}
 
 	if req.CurrentUrl != "" {
-		http.SetCookie(ctx.Response(), &http.Cookie{
-			Name:     inauth.AppHttpHeaderKey + "-current-url",
-			Value:    req.CurrentUrl,
-			Path:     "/",
-			HttpOnly: true,
-			Expires:  time.Now().Add(1 * time.Hour),
-		})
+		if u, err := url.Parse(req.CurrentUrl); err == nil && isSameSite(u, ctx.Request()) {
+			http.SetCookie(ctx.Response(), &http.Cookie{
+				Name:     inauth.AppHttpHeaderKey + "-current-url",
+				Value:    req.CurrentUrl,
+				Path:     "/",
+				HttpOnly: true,
+				Expires:  time.Now().Add(1 * time.Hour),
+			})
+		}
 	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
@@ -95,10 +97,17 @@ func UserAuthSignIn(ctx httpsrv.Ctx) error {
 	signInUrl := UrlJoinPath(cfg.BaseURL, "/auth/sign-in") + "?app_id=" + cfg.AppId
 
 	cu := ctx.Request().URL.Query().Get("current_url")
+	if cu != "" {
+		if u, err := url.Parse(cu); err != nil || !isSameSite(u, ctx.Request()) {
+			cu = ""
+		}
+	}
 
 	if cu == "" {
 		if ck, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey + "-current-url"); err == nil {
-			cu = ck.Value
+			if u, err := url.Parse(ck.Value); err == nil && isSameSite(u, ctx.Request()) {
+				cu = ck.Value
+			}
 		}
 	}
 
@@ -163,7 +172,9 @@ func UserAuthCallback(ctx httpsrv.Ctx) error {
 	if urlCookie, err := ctx.Request().Cookie(
 		inauth.AppHttpHeaderKey + "-current-url"); err == nil && urlCookie.Value != "" {
 		deleteCookie(ctx.Response(), inauth.AppHttpHeaderKey+"-current-url")
-		return ctx.Redirect(http.StatusFound, urlCookie.Value)
+		if u, err := url.Parse(urlCookie.Value); err == nil && isSameSite(u, ctx.Request()) {
+			return ctx.Redirect(http.StatusFound, urlCookie.Value)
+		}
 	}
 
 	return ctx.Redirect(http.StatusFound, "/")

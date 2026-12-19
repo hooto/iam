@@ -15,9 +15,9 @@
 package open
 
 import (
+	"cmp"
 	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -27,61 +27,43 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/hooto/iam/v2/internal/apiserver"
-	"github.com/hooto/iam/v2/internal/data"
-	"github.com/hooto/iam/v2/internal/util"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
-// appAuth verifies the access token from cookie and returns the
-// parsed AccessKey. It writes a 401 JSON response and returns nil on failure.
+func canonicalSemver(v string) string {
+	if v != "" && !strings.HasPrefix(v, "v") {
+		return "v" + v
+	}
+	return v
+}
+
+// appAuth verifies the access token from cookie or Authorization header and
+// returns the parsed AccessKey. It writes a 401 JSON response on failure.
 func appAuth(ctx httpsrv.Ctx) *inauth.AccessKey {
-
-	tokenStr := ""
-	cookie, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey)
-	if err == nil && cookie.Value != "" {
-		tokenStr = cookie.Value
-	}
-
+	tokenStr := apiserver.ExtractRequestToken(ctx.Request())
 	if tokenStr == "" {
-		authHeader := ctx.Request().Header.Get("Authorization")
-		if authHeader != "" {
-			parts := strings.SplitN(authHeader, " ", 2)
-			if len(parts) == 2 && parts[0] == "Bearer" {
-				tokenStr = parts[1]
-			}
-		}
-	}
-
-	if tokenStr == "" {
-		ctx.JSON(struct {
-			Status inauth.ServiceStatus `json:"status"`
-		}{Status: inauth.NewServiceStatus("401", "Unauthorized #1")})
+		_ = ctx.JSON(apiserver.NewStatusResponse("401", "Unauthorized #1"))
 		return nil
 	}
 
 	token, err := inauth.ParseAccessToken(tokenStr)
 	if err != nil {
-		ctx.JSON(struct {
-			Status inauth.ServiceStatus `json:"status"`
-		}{Status: inauth.NewServiceStatus("401", "Unauthorized #2 "+err.Error())})
+		_ = ctx.JSON(apiserver.NewStatusResponse("401", "Unauthorized #2 "+err.Error()))
 		return nil
 	}
 	if token.Header.Kid == "" {
-		ctx.JSON(struct {
-			Status inauth.ServiceStatus `json:"status"`
-		}{Status: inauth.NewServiceStatus("401", "Unauthorized #2 missing kid")})
+		_ = ctx.JSON(apiserver.NewStatusResponse("401", "Unauthorized #2 missing kid"))
 		return nil
 	}
 
-	ak, err := token.Verify(data.AppKeyMgr)
+	ak, err := token.Verify(store.AppKeyMgr)
 	if err != nil || ak == nil || ak.Type != "App" {
 		msg := "invalid app key"
 		if err != nil {
 			msg = err.Error()
 		}
-		ctx.JSON(struct {
-			Status inauth.ServiceStatus `json:"status"`
-		}{Status: inauth.NewServiceStatus("401", "Unauthorized #3 "+msg)})
+		_ = ctx.JSON(apiserver.NewStatusResponse("401", "Unauthorized #3 "+msg))
 		return nil
 	}
 
@@ -119,7 +101,7 @@ func AppAuth_Verify(ctx httpsrv.Ctx) error {
 	}
 
 	var app iamapi.AppInstance
-	if rs := data.Data.NewReader(iamapi.NsAppInstance(req.AppId)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAppInstance(req.AppId)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&app)
 	}
 
@@ -133,7 +115,7 @@ func AppAuth_Verify(ctx httpsrv.Ctx) error {
 	rsp.App = &app
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 
-	slog.Info("open/app-auth-verify response", "body", rsp)
+	slog.Info("open/app-auth-verify ok", "app_id", app.ID)
 
 	return nil
 }
@@ -178,7 +160,7 @@ func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 
 	// look up auth code
 	var entry iamapi.SignInAuthCode
-	if rs := data.Data.NewReader(iamapi.NsAuthCode(req.Code)).Exec(); !rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAuthCode(req.Code)).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("404", "Invalid or expired auth code")
 		return nil
 	} else {
@@ -192,7 +174,7 @@ func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 	}
 
 	// one-time use: delete the code
-	data.Data.NewDeleter(iamapi.NsAuthCode(req.Code)).Exec()
+	store.DB.NewDeleter(iamapi.NsAuthCode(req.Code)).Exec()
 
 	if entry.AccessToken == "" {
 		rsp.Status = inauth.NewServiceStatus("404", "Invalid auth code")
@@ -211,7 +193,7 @@ func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 		rsp.IdentityToken = st.IdentityToken
 	}
 
-	slog.Info("open/app-auth/token-exchange response", "body", rsp)
+	slog.Info("open/app-auth/token-exchange ok", "app_id", ak.Id, "user", entry.Username)
 
 	return nil
 }
@@ -263,7 +245,7 @@ func AppAuth_Update(ctx httpsrv.Ctx) error {
 	}
 
 	var app iamapi.AppInstance
-	if rs := data.Data.NewReader(iamapi.NsAppInstance(req.AppId)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAppInstance(req.AppId)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&app)
 	}
 
@@ -276,14 +258,14 @@ func AppAuth_Update(ctx httpsrv.Ctx) error {
 		app.Name = req.Name
 	}
 
-	// version can only be updated to a higher version
-	if app.Version != "" && semver.Compare(req.Version, app.Version) < 0 {
+	// version can only be updated to the same or a higher version
+	if app.Version != "" && semver.Compare(canonicalSemver(req.Version), canonicalSemver(app.Version)) < 0 {
 		rsp.Status = inauth.NewServiceStatus("400", "version must be greater than current version")
 		return nil
 	}
 
 	if app.Version == "" ||
-		semver.Compare(req.Version, app.Version) < 0 {
+		semver.Compare(canonicalSemver(req.Version), canonicalSemver(app.Version)) > 0 {
 		app.Version = req.Version
 	}
 
@@ -302,22 +284,22 @@ func AppAuth_Update(ctx httpsrv.Ctx) error {
 					"err", err.Error())
 			}
 		}
-		sort.Slice(perms, func(i, j int) bool {
-			return perms[i].Permission < perms[j].Permission
+		slices.SortFunc(perms, func(a, b *iamapi.AppPermission) int {
+			return cmp.Compare(a.Permission, b.Permission)
 		})
 		app.Permissions = perms
 	}
 
 	app.Updated = time.Now().Unix()
-	slog.Info("app-auth update", "app", app)
+	slog.Info("app-auth update", "app_id", app.ID, "version", app.Version)
 
-	if rs := data.Data.NewWriter(iamapi.NsAppInstance(app.ID), app).Exec(); !rs.OK() {
+	if rs := store.DB.NewWriter(iamapi.NsAppInstance(app.ID), nil).SetJsonValue(app).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("500", "Failed to update app")
 		return nil
 	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
-	slog.Info("open/app-auth/update response", "body", rsp)
+	slog.Info("open/app-auth/update ok", "app_id", app.ID)
 
 	return nil
 }
@@ -418,7 +400,7 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 	}
 
 	{
-		if rs := data.Data.NewReader(iamapi.NsAppInstance(appAK.Id)).Exec(); !rs.OK() {
+		if rs := store.DB.NewReader(iamapi.NsAppInstance(appAK.Id)).Exec(); !rs.OK() {
 			rsp.Status = inauth.NewServiceStatus("404", "App not found")
 			return nil
 		} else {
@@ -441,7 +423,7 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	userAK, err := utoken.Verify(data.UserKeyMgr)
+	userAK, err := utoken.Verify(store.UserKeyMgr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token : "+err.Error())
 		return nil
@@ -458,7 +440,7 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	u := data.UserGet(userAK.User)
+	u := store.UserGet(userAK.User)
 	if u == nil || u.Status != iamapi.UserStatusActive {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token")
 		return nil
@@ -467,27 +449,15 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 	rsp.User = userAK.User
 
 	rsp.IdentityToken = &inauth.IdentityToken{
-		Roles:  u.Roles,
-		Groups: data.UserGroups(userAK.User),
-		Scopes: userAK.Scopes,
-	}
-
-	for _, perm := range app.Permissions {
-		if slices.Contains(rsp.IdentityToken.Permissions, perm.Permission) {
-			continue
-		}
-		if app.User != userAK.User &&
-			!util.Contains(u.Roles, perm.Roles) {
-			continue
-		}
-		rsp.IdentityToken.Permissions = append(
-			rsp.IdentityToken.Permissions, perm.Permission)
+		Roles:       u.Roles,
+		Groups:      store.UserGroups(userAK.User),
+		Scopes:      userAK.Scopes,
+		Permissions: apiserver.ResolveAppPermissions(&app, userAK.User, u.Roles),
 	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 
-	slog.Info("open/app-auth/introspect response",
-		"app_id", appAK.Id, "resp", rsp)
+	slog.Info("open/app-auth/introspect ok", "app_id", appAK.Id, "user", userAK.User)
 
 	return nil
 }

@@ -161,10 +161,8 @@ func (v *verifier) Ping() error {
 		v.cfgExpAt = time.Now().Add(300 * time.Second)
 	} else {
 		v.cfgFailCnt++
-		sec := 1 << (v.cfgFailCnt - 1)
-		if sec > 60 || v.cfgFailCnt > 6 {
-			sec = 60
-		}
+		shift := min(v.cfgFailCnt-1, 6)
+		sec := min(1<<shift, 60)
 		v.cfgExpAt = time.Now().Add(time.Duration(sec) * time.Second)
 	}
 	v.mu.Unlock()
@@ -210,8 +208,8 @@ func (v *verifier) extractAccessToken(at any, preferBearer bool) (string, error)
 	case *http.Request:
 		if preferBearer {
 			if h := ats.Header.Get("Authorization"); h != "" {
-				if parts := strings.SplitN(h, " ", 2); len(parts) == 2 && parts[0] == "Bearer" {
-					return parts[1], nil
+				if token, ok := strings.CutPrefix(h, "Bearer "); ok {
+					return token, nil
 				}
 			}
 		}
@@ -299,19 +297,18 @@ func (v *verifier) Auth(at any) (*inauth.SessionToken, error) {
 }
 
 func (v *verifier) Update(app *iamapi.AppInstance) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.cfg == nil {
+	cfg := v.Config()
+	if cfg == nil {
 		return errors.New("config is not set")
 	}
 	if app == nil {
 		return errors.New("app instance is nil")
 	}
-	if app.ID != v.cfg.AppId {
+	if app.ID != cfg.AppId {
 		return errors.New("app instance ID does not match config AppId")
 	}
 
-	ac, err := v.cfg.NewAppCredential()
+	ac, err := cfg.NewAppCredential()
 	if err != nil {
 		return err
 	}
@@ -322,10 +319,10 @@ func (v *verifier) Update(app *iamapi.AppInstance) error {
 	}
 
 	if err = iamPost(
-		v.cfg.BaseURL, "/v2/open/app-auth/update",
+		cfg.BaseURL, "/v2/open/app-auth/update",
 		aat,
 		map[string]any{
-			"app_id":      v.cfg.AppId,
+			"app_id":      cfg.AppId,
 			"version":     app.Version,
 			"permissions": app.Permissions,
 		},
@@ -338,7 +335,6 @@ func (v *verifier) Update(app *iamapi.AppInstance) error {
 }
 
 func (v *verifier) Session(at any) UserSession {
-
 	cfg := v.Config()
 	sess := &userSession{
 		cfg: cfg,
@@ -348,76 +344,11 @@ func (v *verifier) Session(at any) UserSession {
 		return sess
 	}
 
-	accessToken, err := v.extractAccessToken(at, false)
+	session, err := v.Auth(at)
 	if err != nil {
 		sess.authError = err
 		return sess
 	}
-
-	token, err := inauth.ParseAccessToken(accessToken)
-	if err != nil {
-		sess.authError = err
-		return sess
-	}
-	if token == nil {
-		sess.authError = errors.New("invalid access token")
-		return sess
-	}
-	if token.IsExpired() {
-		sess.authError = errors.New("access token expired")
-		return sess
-	}
-
-	cacheKey := tokenCacheKey(accessToken)
-	now := time.Now()
-
-	v.mu.RLock()
-	entry, ok := v.sessions[cacheKey]
-	v.mu.RUnlock()
-	if ok && now.Before(entry.expAt) && entry.token != nil && entry.token.AccessToken != nil && !entry.token.AccessToken.IsExpired() {
-		sess.AuthClaims = &entry.token.AccessToken.Claims
-		sess.IdentityToken = entry.token.IdentityToken
-		return sess
-	}
-
-	ac, err := cfg.NewAppCredential()
-	if err != nil {
-		sess.authError = err
-		return sess
-	}
-	aat := ac.AuthToken()
-
-	var rsp struct {
-		Status        inauth.ServiceStatus  `json:"status"`
-		IdentityToken *inauth.IdentityToken `json:"identity_token,omitempty"`
-	}
-
-	err = iamPost(
-		cfg.BaseURL, "/v2/open/app-auth/session",
-		aat,
-		map[string]string{
-			"app_id":       cfg.AppId,
-			"access_token": accessToken,
-		},
-		&rsp,
-	)
-	if err != nil {
-		sess.authError = err
-		return sess
-	}
-
-	session := &inauth.SessionToken{
-		AccessToken:   token,
-		IdentityToken: rsp.IdentityToken,
-	}
-	expAt := minTime(time.Now().Add(sessionCacheTTL), time.Unix(token.Claims.Exp, 0))
-	v.mu.Lock()
-	v.pruneExpiredLocked(time.Now())
-	v.sessions[cacheKey] = &sessionCacheEntry{
-		token: session,
-		expAt: expAt,
-	}
-	v.mu.Unlock()
 
 	sess.AuthClaims = &session.AccessToken.Claims
 	sess.IdentityToken = session.IdentityToken

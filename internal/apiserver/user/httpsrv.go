@@ -14,10 +14,7 @@
 
 package user
 
-import (
-	"github.com/hooto/httpsrv/v2"
-	"github.com/sysinner/innerstack/v2/pkg/inauth"
-)
+import "github.com/hooto/httpsrv/v2"
 
 // Register wires the user, access-key and app-auth API endpoints onto the
 // given router.
@@ -43,14 +40,4 @@ func Register(r httpsrv.Router) {
 	r.All("/apps/list", AppAuth_List)
 	r.All("/apps/update", AppAuth_Update)
 	r.All("/apps/delete", AppAuth_Delete)
-}
-
-type StatusResponse struct {
-	Status inauth.ServiceStatus `json:"status"`
-}
-
-func NewStatusResponse(code, message string) *StatusResponse {
-	return &StatusResponse{
-		Status: inauth.NewServiceStatus(code, message),
-	}
 }

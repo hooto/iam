@@ -15,40 +15,13 @@
 package user
 
 import (
-	"strings"
-
 	"github.com/hooto/httpsrv/v2"
 	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/pkg/iamapi"
-	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
 
-// authCtx extracts and validates the access token from cookie or Authorization
-// header using httpsrv.Context. Returns the authenticated user or renders 401.
+// authCtx extracts and validates the session token from cookie or Authorization
+// header. Returns the authenticated user or renders 401.
 func authCtx(ctx httpsrv.Ctx) *iamapi.User {
-
-	tokenStr := ""
-
-	cookie, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey)
-	if err == nil && cookie.Value != "" {
-		tokenStr = cookie.Value
-	}
-
-	if tokenStr == "" {
-		tokenStr = ctx.Request().Header.Get("Authorization")
-		tokenStr = strings.TrimPrefix(tokenStr, "Bearer ")
-
-		if tokenStr == "" {
-			ctx.JSON(NewStatusResponse("401", "Unauthorized"))
-			return nil
-		}
-	}
-
-	_, user, err := apiserver.VerifySessionToken(tokenStr)
-	if err != nil || user == nil {
-		ctx.JSON(NewStatusResponse("401", "Unauthorized"))
-		return nil
-	}
-
-	return user
+	return apiserver.AuthUser(ctx)
 }

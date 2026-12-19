@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
 type roundTripFunc func(req *http.Request) (*http.Response, error)
@@ -236,4 +240,74 @@ func TestVerifier_Ping_ConcurrentAndTimeout(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestVerifier_Update_DoesNotHoldLock(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	v := newTestVerifier(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		close(entered)
+		<-release
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"status": map[string]string{"code": "200", "message": "ok"},
+		}), nil
+	}))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- v.Update(&iamapi.AppInstance{ID: "app00001", Version: "1.0.0"})
+	}()
+
+	<-entered
+	cfgDone := make(chan *AppAuthConfig, 1)
+	go func() {
+		cfgDone <- v.Config()
+	}()
+
+	select {
+	case cfg := <-cfgDone:
+		if cfg == nil || cfg.AppId != "app00001" {
+			t.Fatalf("unexpected cfg: %+v", cfg)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("v.Config() blocked while v.Update() was performing network I/O")
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+}
+
+func TestIsSameSite(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/login", nil)
+	tests := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "relative path", raw: "/dashboard", want: true},
+		{name: "relative with query", raw: "/dashboard?tab=1", want: true},
+		{name: "same host https", raw: "https://app.example.com/dashboard", want: true},
+		{name: "same host case insensitive", raw: "https://APP.EXAMPLE.COM/dashboard", want: true},
+		{name: "external host", raw: "https://evil.example.com/phish", want: false},
+		{name: "protocol relative", raw: "//evil.example.com/phish", want: false},
+		{name: "triple slash relative", raw: "///evil.example.com", want: false},
+		{name: "javascript scheme", raw: "javascript:alert(1)", want: false},
+		{name: "data scheme", raw: "data:text/html,hi", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			u, err := url.Parse(tc.raw)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.raw, err)
+			}
+			if got := isSameSite(u, req); got != tc.want {
+				t.Fatalf("isSameSite(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
 }

@@ -22,13 +22,15 @@ import (
 
 func UserNameFilter(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
-	name2 := ""
-	for _, v := range name {
-		if (v >= 'a' && v <= 'z') || (v >= '0' || v <= '9') || (v == '-') || (v == '_') {
-			name2 += string(v)
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := 0; i < len(name); i++ {
+		v := name[i]
+		if (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') || v == '-' || v == '_' {
+			b.WriteByte(v)
 		}
 	}
-	return name2
+	return b.String()
 }
 
 type ServiceRedirectToken struct {

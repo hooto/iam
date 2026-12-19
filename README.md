@@ -103,7 +103,10 @@ frontend/server/         Admin UI (Svelte 5 + Bootstrap 5)
 frontend/demoapp/        Demo app UI
 internal/apiserver/      API handlers: auth, user, open, admin (+ util.go)
 internal/config/         TOML configuration
-internal/data/           Data layer (embedded kvgo)
+internal/imaging/        Avatar thumbnailing (stdlib)
+internal/mailer/         SMTP mailer with timeouts and STARTTLS
+internal/password/       Password hashing (scrypt L001, legacy M501)
+internal/store/          Data layer (embedded kvgo)
 pkg/iamapi/              Shared types, key namespaces (Ns*), validators, role constants
 pkg/iamserver/           Reusable auth-integration library for host apps
 pkg/iamserver/authfiber/ Fiber v3 adapter for the user-auth routes

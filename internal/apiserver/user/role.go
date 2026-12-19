@@ -18,7 +18,7 @@ import (
 	"github.com/hooto/httpsrv/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -38,8 +38,9 @@ func RoleList(ctx httpsrv.Ctx) error {
 	var rsp UserRoleListResponse
 	defer ctx.JSON(&rsp)
 
-	if rs := data.Data.NewRanger(
-		iamapi.NsRole(""), iamapi.NsRole("")).SetLimit(1000).Exec(); rs.OK() {
+	offset := iamapi.NsRole("")
+	if rs := store.DB.NewRanger(
+		offset, store.PrefixEnd(offset)).SetLimit(1000).Exec(); rs.OK() {
 
 		for _, obj := range rs.Items {
 

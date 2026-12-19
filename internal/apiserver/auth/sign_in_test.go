@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/hooto/httpsrv/v2"
-	"github.com/lessos/lessgo/pass"
 	"github.com/lynkdb/kvgo/v2/pkg/kvrep"
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/password"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -92,8 +92,8 @@ func TestIsSafeRelativeRedirect(t *testing.T) {
 }
 
 func TestSignIn_RedirectTokenRestrictions(t *testing.T) {
-	prevData := data.Data
-	prevServer := data.ServerKeyMgr
+	prevDB := store.DB
+	prevServer := store.ServerKeyMgr
 
 	c, err := kvrep.NewReplica(&storage.Options{
 		DataDirectory: t.TempDir(),
@@ -101,20 +101,20 @@ func TestSignIn_RedirectTokenRestrictions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open test replica: %v", err)
 	}
-	data.Data = c
-	data.ServerKeyMgr = inauth.NewAccessKeyManager()
-	data.ServerKeyMgr.Set(&inauth.AccessKey{
+	store.DB = c
+	store.ServerKeyMgr = inauth.NewAccessKeyManager()
+	store.ServerKeyMgr.Set(&inauth.AccessKey{
 		Id:     "srv00001",
 		Secret: "server-secret-0123456789abcdef012345",
 		State:  inauth.AccessKey_State_Active,
 	})
 	t.Cleanup(func() {
 		_ = c.Close()
-		data.Data = prevData
-		data.ServerKeyMgr = prevServer
+		store.DB = prevDB
+		store.ServerKeyMgr = prevServer
 	})
 
-	hashed, err := pass.HashDefault("password123")
+	hashed, err := password.Hash("password123")
 	if err != nil {
 		t.Fatalf("hash password: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestSignIn_RedirectTokenRestrictions(t *testing.T) {
 		Updated: time.Now().Unix(),
 	}
 	u.Keys.Set(iamapi.UserKeyDefault, hashed)
-	if !data.UserSet(u) {
+	if !store.UserSet(u) {
 		t.Fatal("seed user failed")
 	}
 

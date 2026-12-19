@@ -91,3 +91,51 @@ func TestUserAuthSession_NoUnverifiedFallback(t *testing.T) {
 		t.Fatalf("unverified cookie leaked claims: auth_claims=%+v identity_token=%+v", rsp.AuthClaims, rsp.IdentityToken)
 	}
 }
+
+func TestUserAuthCallback_BlocksUnsafeCurrentURL(t *testing.T) {
+	now := time.Now().Unix()
+	validTok := makeRawJWT(
+		map[string]any{"alg": "HS256", "kid": "srv01"},
+		map[string]any{"sub": "alice", "jti": "jti-cb-1", "iat": now, "exp": now + 3600},
+		"valid-sig",
+	)
+
+	prevVerifier := AppVerifier
+	v := newTestVerifier(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"status":       map[string]string{"code": "200", "message": "ok"},
+			"access_token": validTok,
+		}), nil
+	}))
+	AppVerifier = v
+	t.Cleanup(func() { AppVerifier = prevVerifier })
+
+	tests := []struct {
+		name         string
+		cookieURL    string
+		wantLocation string
+	}{
+		{name: "blocks external url", cookieURL: "https://evil.example.com/steal", wantLocation: "/"},
+		{name: "blocks javascript scheme", cookieURL: "javascript:alert(1)", wantLocation: "/"},
+		{name: "blocks protocol relative", cookieURL: "//evil.example.com/steal", wantLocation: "/"},
+		{name: "allows relative path", cookieURL: "/console/home", wantLocation: "/console/home"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "https://app.example.com/user-auth/callback?code=c1", nil)
+			req.AddCookie(&http.Cookie{
+				Name:  inauth.AppHttpHeaderKey + "-current-url",
+				Value: tc.cookieURL,
+			})
+			ctx := &sessionTestCtx{req: req, rec: httptest.NewRecorder()}
+
+			if err := UserAuthCallback(ctx); err != nil {
+				t.Fatalf("UserAuthCallback error: %v", err)
+			}
+			if got := ctx.rec.Header().Get("Location"); got != tc.wantLocation {
+				t.Fatalf("Location = %q, want %q", got, tc.wantLocation)
+			}
+		})
+	}
+}

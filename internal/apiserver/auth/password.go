@@ -22,13 +22,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hooto/httpsrv/v2"
-	"github.com/lessos/lessgo/net/email"
-	"github.com/lessos/lessgo/pass"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/internal/config"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/mailer"
+	"github.com/hooto/iam/v2/internal/password"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -71,7 +71,7 @@ func Password_ResetTicket(ctx httpsrv.Ctx) error {
 	}
 	apiserver.UserAuthDenyIncr(denyCount, denyKey)
 
-	user := data.UserGet(req.Username)
+	user := store.UserGet(req.Username)
 	if user == nil || user.Email != emailAddr {
 		// always return success to prevent user enumeration
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
@@ -86,14 +86,14 @@ func Password_ResetTicket(ctx httpsrv.Ctx) error {
 		Expired:  time.Now().Add(3600 * time.Second).Unix(),
 	}
 
-	if rs := data.Data.NewWriter(iamapi.NsUserResetPassword(reset.Id), nil).
+	if rs := store.DB.NewWriter(iamapi.NsUserResetPassword(reset.Id), nil).
 		SetJsonValue(reset).SetTTL(3600e3).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}
 
 	// send reset email
-	mr, err := email.MailerPull("def")
+	mr, err := mailer.Get("def")
 	if err != nil {
 		slog.Error("reset-password: mailer not available", "error", err)
 		rsp.Status = inauth.NewServiceStatus("200", "ok")
@@ -115,7 +115,7 @@ func Password_ResetTicket(ctx httpsrv.Ctx) error {
 </body>
 </html>`, config.Config.ServiceName, reset.Id, config.Config.ServiceName)
 
-	if err := mr.SendMail(emailAddr, "Reset your password", body); err != nil {
+	if err := mr.Send(emailAddr, "Reset your password", body); err != nil {
 		slog.Error("reset-password: send mail failed", "error", err)
 	}
 
@@ -155,7 +155,7 @@ func Password_ResetConfirm(ctx httpsrv.Ctx) error {
 
 	// lookup reset token
 	var reset iamapi.UserResetPassword
-	if rs := data.Data.NewReader(iamapi.NsUserResetPassword(req.Token)).Exec(); !rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUserResetPassword(req.Token)).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("400", "Invalid or expired token")
 		return nil
 	} else {
@@ -184,7 +184,7 @@ func Password_ResetConfirm(ctx httpsrv.Ctx) error {
 
 	// lookup user
 	var user iamapi.User
-	if rs := data.Data.NewReader(iamapi.NsUser(reset.Username)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUser(reset.Username)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&user)
 	}
 
@@ -195,20 +195,20 @@ func Password_ResetConfirm(ctx httpsrv.Ctx) error {
 
 	// update password
 	user.Updated = time.Now().Unix()
-	auth, err := pass.HashDefault(req.Password)
+	auth, err := password.Hash(req.Password)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}
 	user.Keys.Set(iamapi.UserKeyDefault, auth)
 
-	if !data.UserSet(&user) {
+	if !store.UserSet(&user) {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}
 
 	// delete the used reset token
-	data.Data.NewDeleter(iamapi.NsUserResetPassword(reset.Id)).Exec()
+	store.DB.NewDeleter(iamapi.NsUserResetPassword(reset.Id)).Exec()
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 

@@ -13,7 +13,7 @@ import (
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -119,10 +119,10 @@ func TestAppAuth_InvalidTokens(t *testing.T) {
 func setupOpenTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, string) {
 	t.Helper()
 
-	prevData := data.Data
-	prevServer := data.ServerKeyMgr
-	prevUser := data.UserKeyMgr
-	prevApp := data.AppKeyMgr
+	prevDB := store.DB
+	prevServer := store.ServerKeyMgr
+	prevUser := store.UserKeyMgr
+	prevApp := store.AppKeyMgr
 
 	c, err := kvrep.NewReplica(&storage.Options{
 		DataDirectory: t.TempDir(),
@@ -131,10 +131,10 @@ func setupOpenTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, strin
 		t.Fatalf("open test replica: %v", err)
 	}
 
-	data.Data = c
-	data.ServerKeyMgr = inauth.NewAccessKeyManager()
-	data.UserKeyMgr = inauth.NewAccessKeyManager()
-	data.AppKeyMgr = inauth.NewAccessKeyManager()
+	store.DB = c
+	store.ServerKeyMgr = inauth.NewAccessKeyManager()
+	store.UserKeyMgr = inauth.NewAccessKeyManager()
+	store.AppKeyMgr = inauth.NewAccessKeyManager()
 
 	serverAK := &inauth.AccessKey{
 		Id:     "srv00001",
@@ -155,12 +155,12 @@ func setupOpenTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, strin
 		Type:   "App",
 		State:  inauth.AccessKey_State_Active,
 	}
-	data.ServerKeyMgr.Set(serverAK)
-	data.AppKeyMgr.Set(appA)
-	data.AppKeyMgr.Set(appB)
+	store.ServerKeyMgr.Set(serverAK)
+	store.AppKeyMgr.Set(appA)
+	store.AppKeyMgr.Set(appB)
 
 	now := time.Now().Unix()
-	if !data.UserSet(&iamapi.User{
+	if !store.UserSet(&iamapi.User{
 		Name:    "exuser",
 		Roles:   []string{iamapi.Role_User},
 		Status:  iamapi.UserStatusActive,
@@ -175,7 +175,7 @@ func setupOpenTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, strin
 	at.Claims.Jti = "jti-ex-1"
 	at.Claims.Iat = now
 	at.Claims.Exp = now + 3600
-	sessionToken, err := at.SignToken(data.ServerKeyMgr)
+	sessionToken, err := at.SignToken(store.ServerKeyMgr)
 	if err != nil {
 		t.Fatalf("sign session token: %v", err)
 	}
@@ -183,16 +183,16 @@ func setupOpenTestEnv(t *testing.T) (*inauth.AccessKey, *inauth.AccessKey, strin
 		AccessToken:   at,
 		IdentityToken: &inauth.IdentityToken{Roles: []string{iamapi.Role_User}},
 	}
-	if rs := data.Data.NewWriter(iamapi.NsUserSession(at.Claims.Jti, uint32(at.Claims.Exp)), nil).SetJsonValue(st).Exec(); !rs.OK() {
+	if rs := store.DB.NewWriter(iamapi.NsUserSession(at.Claims.Jti, uint32(at.Claims.Exp)), nil).SetJsonValue(st).Exec(); !rs.OK() {
 		t.Fatalf("write session: %s", rs.ErrorMessage())
 	}
 
 	t.Cleanup(func() {
 		_ = c.Close()
-		data.Data = prevData
-		data.ServerKeyMgr = prevServer
-		data.UserKeyMgr = prevUser
-		data.AppKeyMgr = prevApp
+		store.DB = prevDB
+		store.ServerKeyMgr = prevServer
+		store.UserKeyMgr = prevUser
+		store.AppKeyMgr = prevApp
 	})
 
 	return appA, appB, sessionToken
@@ -207,7 +207,7 @@ func TestAppAuth_TokenExchange_AuthAndBinding(t *testing.T) {
 		Username:    "exuser",
 		AppId:       appA.Id,
 	}
-	if rs := data.Data.NewWriter(iamapi.NsAuthCode(code), nil).SetJsonValue(entry).Exec(); !rs.OK() {
+	if rs := store.DB.NewWriter(iamapi.NsAuthCode(code), nil).SetJsonValue(entry).Exec(); !rs.OK() {
 		t.Fatalf("write auth code: %s", rs.ErrorMessage())
 	}
 
@@ -246,5 +246,59 @@ func TestAppAuth_TokenExchange_AuthAndBinding(t *testing.T) {
 	// 4. Replay must fail with 404.
 	if rsp := callExchange(appA); rsp.Status.Code != "404" || rsp.AccessToken != "" {
 		t.Fatalf("replay exchange = %+v, want 404 and empty token", rsp)
+	}
+}
+
+func TestAppAuth_Update_VersionComparison(t *testing.T) {
+	appA, _, _ := setupOpenTestEnv(t)
+
+	seedApp := iamapi.AppInstance{
+		ID:        appA.Id,
+		Name:      "demo",
+		User:      appA.User,
+		Version:   "1.0.0",
+		Status:    1,
+		SecretKey: appA.Secret,
+	}
+	if rs := store.DB.NewWriter(iamapi.NsAppInstance(appA.Id), nil).SetJsonValue(seedApp).Exec(); !rs.OK() {
+		t.Fatalf("seed app: %s", rs.ErrorMessage())
+	}
+
+	callUpdate := func(version string) AppAuth_UpdateResponse {
+		body, _ := json.Marshal(AppAuth_UpdateRequest{
+			AppId:   appA.Id,
+			Version: version,
+		})
+		ctx := newTestCtx(http.MethodPost, "/iam/v2/open/app-auth/update", body)
+		tok := inauth.NewAppCredential(appA).AuthToken()
+		ctx.req.Header.Set("Authorization", "Bearer "+tok)
+		if err := AppAuth_Update(ctx); err != nil {
+			t.Fatalf("handler error: %v", err)
+		}
+		var rsp AppAuth_UpdateResponse
+		if err := json.NewDecoder(ctx.rec.Body).Decode(&rsp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return rsp
+	}
+
+	// Upgrade 1.0.0 -> 2.0.0 must succeed and persist.
+	if rsp := callUpdate("2.0.0"); rsp.Status.Code != "200" {
+		t.Fatalf("upgrade status = %+v, want 200", rsp.Status)
+	}
+	var stored iamapi.AppInstance
+	rs := store.DB.NewReader(iamapi.NsAppInstance(appA.Id)).Exec()
+	if !rs.OK() || rs.Item().JsonDecode(&stored) != nil || stored.Version != "2.0.0" {
+		t.Fatalf("stored version after upgrade = %q, want 2.0.0", stored.Version)
+	}
+
+	// Downgrade 2.0.0 -> 1.0.0 must be rejected with 400.
+	if rsp := callUpdate("1.0.0"); rsp.Status.Code != "400" {
+		t.Fatalf("downgrade status = %+v, want 400", rsp.Status)
+	}
+
+	// Same version 2.0.0 -> 2.0.0 must succeed.
+	if rsp := callUpdate("2.0.0"); rsp.Status.Code != "200" {
+		t.Fatalf("same-version status = %+v, want 200", rsp.Status)
 	}
 }

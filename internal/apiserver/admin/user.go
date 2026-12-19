@@ -16,16 +16,16 @@ package admin
 
 import (
 	"errors"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/hooto/httpsrv/v2"
-	"github.com/lessos/lessgo/pass"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
-	"github.com/hooto/iam/v2/internal/data"
-	"github.com/hooto/iam/v2/internal/util"
+	"github.com/hooto/iam/v2/internal/password"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -45,12 +45,8 @@ func UserList(ctx httpsrv.Ctx) error {
 
 	qry := strings.ToLower(strings.TrimSpace(ctx.Query("qry_text")))
 
-	users := data.UserList()
-	names := make([]string, 0, len(users))
-	for name := range users {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	users := store.UserList()
+	names := slices.Sorted(maps.Keys(users))
 
 	for _, name := range names {
 
@@ -98,7 +94,7 @@ func UserEntry(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	u := data.UserGet(username)
+	u := store.UserGet(username)
 	if u == nil || u.Type == iamapi.UserTypeGroup {
 		rsp.Status = inauth.NewServiceStatus("404", "User Not Found")
 		return nil
@@ -113,7 +109,7 @@ func UserEntry(ctx httpsrv.Ctx) error {
 
 	// merge profile extras (birthday / about)
 	var profile iamapi.UserProfile
-	if rs := data.Data.NewReader(iamapi.NsUserProfile(username)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUserProfile(username)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&profile)
 	}
 	item.Birthday = profile.Birthday
@@ -177,7 +173,7 @@ func UserSet(ctx httpsrv.Ctx) error {
 	}
 
 	tn := time.Now().Unix()
-	existing := data.UserGet(req.Name)
+	existing := store.UserGet(req.Name)
 
 	if existing == nil {
 
@@ -197,7 +193,11 @@ func UserSet(ctx httpsrv.Ctx) error {
 			roles = []string{iamapi.Role_User}
 		}
 
-		auth, _ := pass.HashDefault(req.Password)
+		auth, err := password.Hash(req.Password)
+		if err != nil {
+			rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+			return nil
+		}
 
 		user := iamapi.User{
 			Name:        req.Name,
@@ -210,7 +210,7 @@ func UserSet(ctx httpsrv.Ctx) error {
 		}
 		user.Keys.Set(iamapi.UserKeyDefault, auth)
 
-		if !data.UserSet(&user) {
+		if !store.UserSet(&user) {
 			rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 			return nil
 		}
@@ -239,7 +239,7 @@ func UserSet(ctx httpsrv.Ctx) error {
 				return nil
 			}
 			var err error
-			newAuth, err = pass.HashDefault(req.Password)
+			newAuth, err = password.Hash(req.Password)
 			if err != nil {
 				rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 				return nil
@@ -258,7 +258,7 @@ func UserSet(ctx httpsrv.Ctx) error {
 		// lockout guard: the sysadmin account always keeps the sa role
 		// and an active status.
 		if u.Name == iamapi.UserSysadmin {
-			if !util.Contains(u.Roles, []string{iamapi.Role_Sysadmin}) {
+			if !slices.Contains(u.Roles, iamapi.Role_Sysadmin) {
 				u.Roles = append(u.Roles, iamapi.Role_Sysadmin)
 			}
 			u.Status = iamapi.UserStatusActive
@@ -270,7 +270,7 @@ func UserSet(ctx httpsrv.Ctx) error {
 
 		u.Updated = tn
 
-		if !data.UserSet(u) {
+		if !store.UserSet(u) {
 			rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 			return nil
 		}
@@ -309,11 +309,11 @@ func validatePassword(p string) error {
 // preserving other fields (e.g. photo) set via other flows.
 func saveProfileExtras(name, birthday, about string, tn int64) {
 	var profile iamapi.UserProfile
-	if rs := data.Data.NewReader(iamapi.NsUserProfile(name)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsUserProfile(name)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&profile)
 	}
 	profile.Birthday = birthday
 	profile.About = about
 	profile.Updated = tn
-	data.Data.NewWriter(iamapi.NsUserProfile(name), nil).SetJsonValue(profile).Exec()
+	store.DB.NewWriter(iamapi.NsUserProfile(name), nil).SetJsonValue(profile).Exec()
 }

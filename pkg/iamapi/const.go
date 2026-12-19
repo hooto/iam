@@ -51,56 +51,56 @@ var (
 )
 
 func NsUser(uname string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/u/%s", uname))
+	return []byte("iam/v2/u/" + uname)
 }
 
 func NsUserProfile(uname string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/up/%s", uname))
+	return []byte("iam/v2/up/" + uname)
 }
 
 func NsUserAuthDeny(uname, remoteIp string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/uad/%s/%s", uname, remoteIp))
+	return []byte("iam/v2/uad/" + uname + "/" + remoteIp)
 }
 
 func NsUserSession(uname string, created uint32) []byte {
-	return []byte(fmt.Sprintf("iam/v2/us/%s/%012d", uname, created))
+	return fmt.Appendf(nil, "iam/v2/us/%s/%012d", uname, created)
 }
 
 func NsUserResetPassword(id string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/upr/%s", id))
+	return []byte("iam/v2/upr/" + id)
 }
 
 func NsAccessKey(uname, id string) []byte {
 	if id == "" {
-		return []byte(fmt.Sprintf("iam/v2/ak/%s", uname))
+		return []byte("iam/v2/ak/" + uname)
 	}
-	return []byte(fmt.Sprintf("iam/v2/ak/%s/%s", uname, id))
+	return []byte("iam/v2/ak/" + uname + "/" + id)
 }
 
 func NsAppInstance(id string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/app/%s", id))
+	return []byte("iam/v2/app/" + id)
 }
 
 func NsRole(name string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/role/%s", name))
+	return []byte("iam/v2/role/" + name)
 }
 
 func NsRolePrivilege(role, appid string) []byte {
-	return []byte(fmt.Sprintf("iam/role/%s/%s", role, appid))
+	return []byte("iam/role/" + role + "/" + appid)
 }
 
 func NsSysConfig(name string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/sysconfig/%s", name))
+	return []byte("iam/v2/sysconfig/" + name)
 }
 
 func NsAuthCode(code string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/ac/%s", code))
+	return []byte("iam/v2/ac/" + code)
 }
 
 func NsMsgQueue(id string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/msg/queue/%s", id))
+	return []byte("iam/v2/msg/queue/" + id)
 }
 
 func NsMsgSent(id string) []byte {
-	return []byte(fmt.Sprintf("iam/v2/msg/done/%s", id))
+	return []byte("iam/v2/msg/done/" + id)
 }

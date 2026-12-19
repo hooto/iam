@@ -22,9 +22,9 @@ import (
 	"io/fs"
 	"log"
 	"log/slog"
-	"path/filepath"
-	"runtime"
+	"path"
 	"strings"
+	"time"
 
 	"github.com/hooto/httpsrv/v2"
 	"github.com/hooto/httpsrv/v2/middleware/static"
@@ -36,7 +36,7 @@ import (
 	"github.com/hooto/iam/v2/internal/apiserver/open"
 	"github.com/hooto/iam/v2/internal/apiserver/user"
 	"github.com/hooto/iam/v2/internal/config"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 )
 
 //go:embed dist
@@ -50,14 +50,12 @@ func main() {
 
 	inlog.Setup()
 
-	runtime.GOMAXPROCS(runtime.NumCPU())
-
 	flag.Parse()
 	if err := config.Setup(*flagPrefix); err != nil {
 		log.Fatal(err)
 	}
 
-	if err := data.Setup(); err != nil {
+	if err := store.Setup(); err != nil {
 		log.Fatal(err)
 	}
 
@@ -85,20 +83,23 @@ func main() {
 			slog.Error("httpsrv run error", "error", err)
 		}
 	}, func() {
-		_ = app.Shutdown(context.Background())
-		data.Data.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = app.Shutdown(ctx)
+		store.DB.Close()
 		slog.Info("server kill done")
 	})
 
 	signals.Wait()
 }
 
-// spaFileSystem 包装 fs.FS，增加 SPA fallback
+// spaFileSystem wraps fs.FS with SPA fallback to index.html.
 type spaFileSystem struct {
 	fs fs.FS
 }
 
-// 静态资源扩展名，这些文件 404 时不 fallback 到 index.html
+// assetExts lists static asset extensions that return 404 instead of falling
+// back to index.html.
 var assetExts = map[string]bool{
 	".js": true, ".mjs": true, ".css": true,
 	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".svg": true, ".ico": true, ".webp": true,
@@ -109,9 +110,9 @@ var assetExts = map[string]bool{
 
 func (sfs *spaFileSystem) Open(name string) (fs.File, error) {
 
-	name = strings.TrimPrefix(filepath.Clean(name), "/")
+	name = strings.TrimPrefix(path.Clean(name), "/")
 
-	// 根路径返回 index.html
+	// Serve index.html for the root path.
 	if name == "" || name == "/" || name == "." {
 		name = "index.html"
 	}
@@ -121,8 +122,8 @@ func (sfs *spaFileSystem) Open(name string) (fs.File, error) {
 		return f, nil
 	}
 
-	// SPA fallback: 非 assets 扩展名的路径返回 index.html
-	ext := strings.ToLower(filepath.Ext(name))
+	// SPA fallback: return index.html for non-asset paths.
+	ext := strings.ToLower(path.Ext(name))
 	if !assetExts[ext] {
 		return sfs.fs.Open("index.html")
 	}

@@ -22,7 +22,7 @@ import (
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/apiserver"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -30,7 +30,7 @@ func resolveBodyTokenUser(ctx httpsrv.Ctx, bodyToken string) *iamapi.User {
 	if bodyToken != "" {
 		_, u, err := apiserver.VerifySessionToken(bodyToken)
 		if err != nil || u == nil {
-			ctx.JSON(NewStatusResponse("401", "Unauthorized"))
+			_ = ctx.JSON(apiserver.NewStatusResponse("401", "Unauthorized"))
 			return nil
 		}
 		return u
@@ -72,7 +72,7 @@ func AppAuth_Register(ctx httpsrv.Ctx) error {
 	}
 
 	app := iamapi.AppInstance{
-		ID:        uuid.New().String(),
+		ID:        uuid.NewString(),
 		Name:      req.Name,
 		User:      u.Name,
 		Url:       req.Url,
@@ -82,7 +82,7 @@ func AppAuth_Register(ctx httpsrv.Ctx) error {
 		Updated:   tn,
 	}
 
-	if rs := data.Data.NewWriter(iamapi.NsAppInstance(app.ID), nil).SetJsonValue(app).Exec(); !rs.OK() {
+	if rs := store.DB.NewWriter(iamapi.NsAppInstance(app.ID), nil).SetJsonValue(app).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
 		return nil
 	}
@@ -95,7 +95,7 @@ func AppAuth_Register(ctx httpsrv.Ctx) error {
 			Type:   "App",
 			State:  inauth.AccessKey_State_Active,
 		}
-		data.AppKeyMgr.Set(ak)
+		store.AppKeyMgr.Set(ak)
 	}
 
 	rsp.App = &app
@@ -123,9 +123,10 @@ func AppAuth_List(ctx httpsrv.Ctx) error {
 	}
 	defer ctx.JSON(&rsp)
 
-	if rs := data.Data.NewRanger(
-		iamapi.NsAppInstance(""),
-		iamapi.NsAppInstance("~"),
+	offset := iamapi.NsAppInstance("")
+	if rs := store.DB.NewRanger(
+		offset,
+		store.PrefixEnd(offset),
 	).Exec(); rs.OK() {
 		for _, item := range rs.Items {
 			var app iamapi.AppInstance
@@ -168,7 +169,7 @@ func AppAuth_Update(ctx httpsrv.Ctx) error {
 	defer ctx.JSON(&rsp)
 
 	var app iamapi.AppInstance
-	if rs := data.Data.NewReader(iamapi.NsAppInstance(req.ID)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAppInstance(req.ID)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&app)
 	}
 
@@ -186,7 +187,7 @@ func AppAuth_Update(ctx httpsrv.Ctx) error {
 	app.Url = req.Url
 	app.Updated = time.Now().Unix()
 
-	if rs := data.Data.NewWriter(iamapi.NsAppInstance(app.ID), nil).SetJsonValue(app).Exec(); !rs.OK() {
+	if rs := store.DB.NewWriter(iamapi.NsAppInstance(app.ID), nil).SetJsonValue(app).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
 		return nil
 	}
@@ -221,7 +222,7 @@ func AppAuth_Delete(ctx httpsrv.Ctx) error {
 	defer ctx.JSON(&rsp)
 
 	var app iamapi.AppInstance
-	if rs := data.Data.NewReader(iamapi.NsAppInstance(req.ID)).Exec(); rs.OK() {
+	if rs := store.DB.NewReader(iamapi.NsAppInstance(req.ID)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&app)
 	}
 
@@ -235,8 +236,8 @@ func AppAuth_Delete(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	data.Data.NewDeleter(iamapi.NsAppInstance(req.ID)).Exec()
-	data.AppKeyMgr.Del(req.ID)
+	store.DB.NewDeleter(iamapi.NsAppInstance(req.ID)).Exec()
+	store.AppKeyMgr.Del(req.ID)
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 	return nil
 }

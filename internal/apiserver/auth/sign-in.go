@@ -18,18 +18,16 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/hooto/httpsrv/v2"
-	"github.com/lessos/lessgo/pass"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/apiserver"
-	"github.com/hooto/iam/v2/internal/data"
-	"github.com/hooto/iam/v2/internal/util"
+	"github.com/hooto/iam/v2/internal/password"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -66,7 +64,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 	var app iamapi.AppInstance
 	if req.AppId != "" {
 
-		if rs := data.Data.NewReader(iamapi.NsAppInstance(req.AppId)).Exec(); !rs.OK() {
+		if rs := store.DB.NewReader(iamapi.NsAppInstance(req.AppId)).Exec(); !rs.OK() {
 			rsp.Status = inauth.NewServiceStatus("404", "App not found")
 			return nil
 		} else {
@@ -99,7 +97,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	user := data.UserGet(req.Username)
+	user := store.UserGet(req.Username)
 	if user == nil {
 		rsp.Status = inauth.NewServiceStatus("400", "incorrect username or password 2")
 		slog.Info("service/signin-auth fail", "user", req.Username)
@@ -125,7 +123,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 	}
 
 	if auth := user.Keys.Get(iamapi.UserKeyDefault); auth == nil ||
-		!pass.Check(req.Password, auth.String()) {
+		!password.Verify(req.Password, auth.String()) {
 		apiserver.UserAuthDenyIncr(denyCount, denyKey)
 		rsp.Status = inauth.NewServiceStatus("400", "incorrect username or password")
 		slog.Info("service/signin-auth fail", "user", req.Username)
@@ -141,7 +139,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 
 		it = &inauth.IdentityToken{
 			Roles:  user.Roles,
-			Groups: data.UserGroups(req.Username),
+			Groups: store.UserGroups(req.Username),
 		}
 
 		st = inauth.SessionToken{
@@ -155,42 +153,32 @@ func SignIn(ctx httpsrv.Ctx) error {
 	at.Claims.Exp = at.Claims.Iat + ttl
 	at.Claims.Jti = sid
 
-	accessToken, err := at.SignToken(data.ServerKeyMgr)
+	accessToken, err := at.SignToken(store.ServerKeyMgr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("500", err.Error())
 		return nil
 	}
 
 	if app.ID != "" {
-		slog.Info("app", "st.IdentityToken", st.IdentityToken, "app", app.Permissions)
-		for _, perm := range app.Permissions {
-			if slices.Contains(st.IdentityToken.Permissions, perm.Permission) {
-				continue
-			}
-			if app.User != user.Name &&
-				!util.Contains(st.IdentityToken.Roles, perm.Roles) {
-				continue
-			}
-			st.IdentityToken.Permissions = append(
-				st.IdentityToken.Permissions, perm.Permission)
-		}
+		st.IdentityToken.Permissions = apiserver.ResolveAppPermissions(
+			&app, user.Name, st.IdentityToken.Roles)
 	}
 
-	if rs := data.Data.NewWriter(
+	if rs := store.DB.NewWriter(
 		iamapi.NsUserSession(at.Claims.Jti, uint32(at.Claims.Exp)), nil).SetJsonValue(st).
 		SetTTL(ttl * 1000).Exec(); !rs.OK() {
 		rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
 		return nil
 	}
 
-	slog.Info("auth/sign-in session", "body", st)
+	slog.Info("auth/sign-in session", "user", user.Name, "app_id", app.ID)
 
 	if req.AppId != "" {
 
 		// cross-host: use auth code flow
 		authCode := uuid.NewString()
 
-		if rs := data.Data.NewWriter(iamapi.NsAuthCode(authCode), nil).
+		if rs := store.DB.NewWriter(iamapi.NsAuthCode(authCode), nil).
 			SetJsonValue(&iamapi.SignInAuthCode{
 				AccessToken: accessToken,
 				Username:    user.Name,
@@ -227,7 +215,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 
-	slog.Info("auth/sign-in response", "body", rsp)
+	slog.Info("auth/sign-in ok", "user", user.Name, "app_id", req.AppId)
 
 	return nil
 }

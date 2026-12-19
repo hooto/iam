@@ -14,13 +14,11 @@
 
 package iamapi
 
-import "github.com/lessos/lessgo/types"
-
 type User struct {
-	Name        string        `json:"name" toml:"name"`
-	Email       string        `json:"email,omitempty" toml:"email,omitempty"`
-	DisplayName string        `json:"display_name,omitempty" toml:"display_name,omitempty"`
-	Keys        types.KvPairs `json:"keys,omitempty" toml:"keys,omitempty"`
+	Name        string   `json:"name" toml:"name"`
+	Email       string   `json:"email,omitempty" toml:"email,omitempty"`
+	DisplayName string   `json:"display_name,omitempty" toml:"display_name,omitempty"`
+	Keys        KvPairs  `json:"keys,omitempty" toml:"keys,omitempty"`
 	Roles       []string      `json:"roles,omitempty" toml:"roles,omitempty"`
 	Type        string        `json:"type,omitempty" toml:"type,omitempty"`
 	Owners      []string      `json:"owners,omitempty" toml:"owners,omitempty"`

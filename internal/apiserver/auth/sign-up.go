@@ -20,12 +20,12 @@ import (
 	"time"
 
 	"github.com/hooto/httpsrv/v2"
-	"github.com/lessos/lessgo/pass"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/apiserver"
 	"github.com/hooto/iam/v2/internal/config"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/password"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -90,7 +90,7 @@ func SignUp(ctx httpsrv.Ctx) error {
 
 	// check if user already exists
 	var existing iamapi.User
-	if obj := data.Data.NewReader(iamapi.NsUser(req.Username)).Exec(); obj.OK() {
+	if obj := store.DB.NewReader(iamapi.NsUser(req.Username)).Exec(); obj.OK() {
 		obj.Item().JsonDecode(&existing)
 	}
 	if existing.Name == req.Username {
@@ -98,7 +98,11 @@ func SignUp(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	auth, _ := pass.HashDefault(req.Password)
+	auth, err := password.Hash(req.Password)
+	if err != nil {
+		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+		return nil
+	}
 
 	tn := time.Now().Unix()
 
@@ -113,7 +117,7 @@ func SignUp(ctx httpsrv.Ctx) error {
 	}
 	user.Keys.Set(iamapi.UserKeyDefault, auth)
 
-	if !data.UserSet(&user) {
+	if !store.UserSet(&user) {
 		rsp.Status = inauth.NewServiceStatus("500", "Server Error")
 		return nil
 	}

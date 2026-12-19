@@ -12,30 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package data
+package store
 
 import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/lessos/lessgo/crypto/phash"
-	"github.com/lessos/lessgo/net/email"
 	"github.com/lynkdb/kvgo/v2/pkg/kvapi"
 	"github.com/lynkdb/kvgo/v2/pkg/kvrep"
 	"github.com/lynkdb/kvgo/v2/pkg/storage"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/config"
+	"github.com/hooto/iam/v2/internal/mailer"
+	"github.com/hooto/iam/v2/internal/password"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
 var (
-	Data           kvapi.Client
+	DB             kvapi.Client
 	app_inst_id_re = regexp.MustCompile("^[0-9a-f]{16}$")
 	ServerKeyMgr   = inauth.NewAccessKeyManager()
 	UserKeyMgr     = inauth.NewAccessKeyManager()
@@ -43,6 +45,12 @@ var (
 	mu             sync.RWMutex
 	inited         = false
 )
+
+// PrefixEnd returns a cloned exclusive upper-bound key for scanning all keys
+// sharing the given prefix without mutating prefix's backing array.
+func PrefixEnd(prefix []byte) []byte {
+	return append(slices.Clone(prefix), 0xff)
+}
 
 func Setup() error {
 
@@ -53,38 +61,38 @@ func Setup() error {
 		return nil
 	}
 
-	if Data == nil {
+	if DB == nil {
 		if config.Config.Database != nil &&
 			config.Config.Database.Database != "" {
 			c, err := config.Config.Database.NewClient()
 			if err != nil {
 				return err
 			}
-			Data = c
+			DB = c
 			slog.Info("database connected", "type", "remote")
 		} else {
 
 			if c, err := kvrep.NewReplica(&storage.Options{
-				DataDirectory: config.Prefix + "/var/iam_db",
+				DataDirectory: filepath.Join(config.Prefix, "var", "iam_db"),
 			}); err != nil {
 				return err
 			} else {
-				Data = c
+				DB = c
 				slog.Info("database connected", "type", "local-replica")
 			}
 		}
 	}
 
-	slog.Info("iam/data setup")
+	slog.Info("iam/store setup")
 
-	if rs := Data.NewWriter([]byte("iam:test"), []byte("test")).
+	if rs := DB.NewWriter([]byte("iam:test"), []byte("test")).
 		SetTTL(1000).Exec(); !rs.OK() {
-		return fmt.Errorf("iam.data connect not ready #2 %s", rs.String())
+		return fmt.Errorf("iam.store connect not ready #2 %s", rs.String())
 
-	} else if rs = Data.NewReader([]byte("iam:test")).Exec(); !rs.OK() || rs.Item().StringValue() != "test" {
-		return fmt.Errorf("iam.data connect not ready #3")
+	} else if rs = DB.NewReader([]byte("iam:test")).Exec(); !rs.OK() || rs.Item().StringValue() != "test" {
+		return fmt.Errorf("iam.store connect not ready #3")
 	} else {
-		slog.Info("iam/data connect ok")
+		slog.Info("iam/store connect ok")
 	}
 
 	if err := loadKeys(); err != nil {
@@ -122,12 +130,12 @@ func loadKeys() error {
 	// AccessKey
 	var (
 		ak0 = iamapi.NsAccessKey("", "")
-		akz = append(iamapi.NsAccessKey("", ""), []byte{0xff}...)
+		akz = PrefixEnd(ak0)
 		akn = 0
 	)
 	for {
 
-		rs := Data.NewRanger(ak0, akz).SetLimit(1000).Exec()
+		rs := DB.NewRanger(ak0, akz).SetLimit(1000).Exec()
 		if !rs.OK() {
 			break
 		}
@@ -158,12 +166,12 @@ func loadKeys() error {
 func loadAppKeys() error {
 	var (
 		offset = iamapi.NsAppInstance("")
-		cutset = append(iamapi.NsAppInstance(""), []byte{0xff}...)
+		cutset = PrefixEnd(offset)
 		num    = 0
 	)
 	for {
 
-		rs := Data.NewRanger(offset, cutset).SetLimit(1000).Exec()
+		rs := DB.NewRanger(offset, cutset).SetLimit(1000).Exec()
 		if !rs.OK() {
 			break
 		}
@@ -231,7 +239,7 @@ func initData() (err error) {
 		v.Created = tn
 		v.Updated = tn
 
-		rw := Data.NewWriter(iamapi.NsRole(v.Name), nil).SetJsonValue(v).
+		rw := DB.NewWriter(iamapi.NsRole(v.Name), nil).SetJsonValue(v).
 			SetCreateOnly(true)
 		if rs := rw.Exec(); !rs.OK() {
 			return fmt.Errorf("db err init-role %s", rs.ErrorMessage())
@@ -267,7 +275,7 @@ func initData() (err error) {
 		SecretKey:   secretKey,
 	}
 
-	if rs := Data.NewWriter(iamapi.NsAppInstance(inst.ID), nil).SetJsonValue(inst).
+	if rs := DB.NewWriter(iamapi.NsAppInstance(inst.ID), nil).SetJsonValue(inst).
 		SetCreateOnly(true).Exec(); !rs.OK() {
 		return fmt.Errorf("db err init-data %s", rs.ErrorMessage())
 	}
@@ -276,7 +284,7 @@ func initData() (err error) {
 
 	// Init Super SysAdmin
 	// uid := idhash.HashToHexString([]byte(iamapi.UserSysadmin), 8)
-	if rs := Data.NewReader(iamapi.NsUser(iamapi.UserSysadmin)).Exec(); rs.NotFound() {
+	if rs := DB.NewReader(iamapi.NsUser(iamapi.UserSysadmin)).Exec(); rs.NotFound() {
 
 		sysadm := iamapi.User{
 			Name:        iamapi.UserSysadmin,
@@ -288,14 +296,14 @@ func initData() (err error) {
 			Updated:     tn,
 		}
 
-		auth, err := phash.Generate(iamapi.DefaultPassword)
+		auth, err := password.Hash(iamapi.DefaultPassword)
 		if err != nil {
 			return err
 		}
 
 		sysadm.Keys.Set(iamapi.UserKeyDefault, auth)
 
-		ow := Data.NewWriter(iamapi.NsUser(iamapi.UserSysadmin), nil).SetJsonValue(sysadm).
+		ow := DB.NewWriter(iamapi.NsUser(iamapi.UserSysadmin), nil).SetJsonValue(sysadm).
 			SetCreateOnly(true).SetIncr(1, "user")
 		if rs := ow.Exec(); !rs.OK() {
 			return fmt.Errorf("db err init-sysadmin %s", rs.ErrorMessage())
@@ -308,43 +316,38 @@ func initData() (err error) {
 func SysConfigRefresh() {
 
 	//
-	if rs := Data.NewReader(iamapi.NsSysConfig("mailer")).Exec(); rs.OK() {
+	if rs := DB.NewReader(iamapi.NsSysConfig("mailer")).Exec(); rs.OK() {
 
-		var mailer iamapi.SysConfigMailer
+		var cfg iamapi.SysConfigMailer
 
-		if err := rs.Item().JsonDecode(&mailer); err == nil && mailer.SmtpHost != "" {
+		if err := rs.Item().JsonDecode(&cfg); err == nil && cfg.SmtpHost != "" {
 
-			email.MailerRegister(
+			mailer.Register(
 				"def",
-				mailer.SmtpHost,
-				mailer.SmtpPort,
-				mailer.SmtpUser,
-				mailer.SmtpPass,
+				cfg.SmtpHost,
+				cfg.SmtpPort,
+				cfg.SmtpUser,
+				cfg.SmtpPass,
 			)
 		}
 	}
 
-	if rs := Data.NewReader(iamapi.NsSysConfig("service_name")).Exec(); rs.OK() &&
+	if rs := DB.NewReader(iamapi.NsSysConfig("service_name")).Exec(); rs.OK() &&
 		rs.Item().StringValue() != "" {
 		config.Config.ServiceName = rs.Item().StringValue()
 	}
 
-	if rs := Data.NewReader(iamapi.NsSysConfig("webui_banner_title")).Exec(); rs.OK() &&
+	if rs := DB.NewReader(iamapi.NsSysConfig("webui_banner_title")).Exec(); rs.OK() &&
 		rs.Item().StringValue() != "" {
 		config.Config.WebUiBannerTitle = rs.Item().StringValue()
 	}
 
-	if rs := Data.NewReader(iamapi.NsSysConfig("service_login_form_alert_msg")).Exec(); rs.OK() {
+	if rs := DB.NewReader(iamapi.NsSysConfig("service_login_form_alert_msg")).Exec(); rs.OK() {
 		config.Config.ServiceLoginFormAlertMsg = rs.Item().StringValue()
 	}
 
-	if rs := Data.NewReader(iamapi.NsSysConfig("allow_user_sign_up")).Exec(); rs.OK() {
-
-		if rs.Item().StringValue() == "1" {
-			config.AllowUserSignUp = true
-		} else {
-			config.AllowUserSignUp = false
-		}
+	if rs := DB.NewReader(iamapi.NsSysConfig("allow_user_sign_up")).Exec(); rs.OK() {
+		config.AllowUserSignUp = rs.Item().StringValue() == "1"
 	}
 }
 
@@ -356,26 +359,25 @@ func AccessKeyInitData(ak *inauth.AccessKey) error {
 
 	ak.State = inauth.AccessKey_State_Active
 
-	if rs := Data.NewReader(iamapi.NsAccessKey(ak.User, ak.Id)).Exec(); rs.OK() {
+	if rs := DB.NewReader(iamapi.NsAccessKey(ak.User, ak.Id)).Exec(); rs.OK() {
 		var prev inauth.AccessKey
 		if err := rs.Item().JsonDecode(&prev); err != nil {
 			return err
 		}
 		if !inauth.ProtoEqual(ak, &prev) {
-			if rs := Data.NewWriter(iamapi.NsAccessKey(ak.User, ak.Id), nil).SetJsonValue(ak).
+			if rs := DB.NewWriter(iamapi.NsAccessKey(ak.User, ak.Id), nil).SetJsonValue(ak).
 				Exec(); !rs.OK() {
 				return rs.Error()
 			}
-			slog.Warn("IAM/AK Refreshed", "id", ak.Id, "secret", ak.Secret[:8])
+			slog.Warn("IAM/AK Refreshed", "id", ak.Id)
 		}
-		slog.Warn("IAM/AK Refreshed", "id", ak.Id, "secret", ak.Secret[:8])
 	} else {
 
-		if rs := Data.NewWriter(iamapi.NsAccessKey(ak.User, ak.Id), nil).SetJsonValue(ak).
+		if rs := DB.NewWriter(iamapi.NsAccessKey(ak.User, ak.Id), nil).SetJsonValue(ak).
 			SetCreateOnly(true).Exec(); !rs.OK() {
 			return rs.Error()
 		}
-		slog.Warn("IAM/AK Refreshed", "id", ak.Id, "secret", ak.Secret[:8])
+		slog.Warn("IAM/AK Refreshed", "id", ak.Id)
 	}
 
 	UserKeyMgr.Set(ak)
@@ -391,7 +393,7 @@ func AccessKeyReset(ak *inauth.AccessKey) error {
 
 	ak.State = inauth.AccessKey_State_Active
 
-	if rs := Data.NewWriter(iamapi.NsAccessKey(ak.User, ak.Id), nil).SetJsonValue(ak).
+	if rs := DB.NewWriter(iamapi.NsAccessKey(ak.User, ak.Id), nil).SetJsonValue(ak).
 		Exec(); !rs.OK() {
 		return rs.Error()
 	}
@@ -407,12 +409,12 @@ func AppInstanceRegister(inst iamapi.AppInstance) error {
 		return fmt.Errorf("Invalid meta.id (%s)", inst.ID)
 	}
 
-	if rs := Data.NewReader(iamapi.NsUser(inst.User)).Exec(); rs.NotFound() {
+	if rs := DB.NewReader(iamapi.NsUser(inst.User)).Exec(); rs.NotFound() {
 		inst.User = iamapi.UserSysadmin
 	}
 
 	var prev iamapi.AppInstance
-	if rs := Data.NewReader(iamapi.NsAppInstance(inst.ID)).Exec(); rs.OK() {
+	if rs := DB.NewReader(iamapi.NsAppInstance(inst.ID)).Exec(); rs.OK() {
 		rs.Item().JsonDecode(&prev)
 	}
 
@@ -422,7 +424,7 @@ func AppInstanceRegister(inst iamapi.AppInstance) error {
 		inst.Created = tn
 		inst.Updated = tn
 
-		Data.NewWriter(iamapi.NsAppInstance(inst.ID), nil).SetJsonValue(inst).
+		DB.NewWriter(iamapi.NsAppInstance(inst.ID), nil).SetJsonValue(inst).
 			SetCreateOnly(true).Exec()
 
 	} else {
@@ -449,8 +451,8 @@ func AppInstanceRegister(inst iamapi.AppInstance) error {
 			prev.SecretKey = inst.SecretKey
 		}
 
-		Data.NewWriter(iamapi.NsAppInstance(prev.ID), nil).SetJsonValue(prev).
-			SetCreateOnly(true).Exec()
+		DB.NewWriter(iamapi.NsAppInstance(prev.ID), nil).SetJsonValue(prev).
+			Exec()
 
 		// TODO remove unused privileges
 	}
@@ -458,20 +460,14 @@ func AppInstanceRegister(inst iamapi.AppInstance) error {
 	// privilege
 	rps := map[string][]string{}
 	for _, v := range inst.Permissions {
-
 		for _, rid := range v.Roles {
-
-			if _, ok := rps[rid]; !ok {
-				rps[rid] = []string{}
-			}
-
 			rps[rid] = append(rps[rid], v.Permission)
 		}
 	}
 
 	for rid, v := range rps {
 
-		if rs := Data.NewWriter(
+		if rs := DB.NewWriter(
 			iamapi.NsRolePrivilege(rid, inst.ID), []byte(strings.Join(v, ","))).
 			SetCreateOnly(true).Exec(); !rs.OK() {
 			return fmt.Errorf("db err %s", rs.ErrorMessage())

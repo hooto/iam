@@ -12,15 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package data
+package store
 
 import (
 	"log/slog"
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/lessos/lessgo/types"
 
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
@@ -33,15 +31,7 @@ func cloneUser(u *iamapi.User) *iamapi.User {
 	cp.Roles = slices.Clone(u.Roles)
 	cp.Owners = slices.Clone(u.Owners)
 	cp.Members = slices.Clone(u.Members)
-	if len(u.Keys) > 0 {
-		cp.Keys = make(types.KvPairs, len(u.Keys))
-		for i, kv := range u.Keys {
-			if kv != nil {
-				item := *kv
-				cp.Keys[i] = &item
-			}
-		}
-	}
+	cp.Keys = u.Keys.Clone()
 	return &cp
 }
 
@@ -63,77 +53,7 @@ var (
 	userGroupCaches = map[string]*iamapi.User{}
 	userGroupMaps   = map[string][]string{}
 	userRefreshed   = int64(0)
-
-	Users Userset = &userSet{
-		index:          map[string]*iamapi.User{},
-		groupItems:     map[string]*iamapi.User{},
-		userGroupIndex: map[string][]string{},
-	}
 )
-
-type Userset interface {
-	Len() int
-	Iter(func(item *iamapi.User) bool)
-	User(name string) (*iamapi.User, error)
-}
-
-type userSet struct {
-	mu    sync.RWMutex
-	items []*iamapi.User
-	index map[string]*iamapi.User
-
-	groupItems map[string]*iamapi.User
-	// user -> groups
-	userGroupIndex map[string][]string
-}
-
-func (it *userSet) Len() int {
-	it.mu.RLock()
-	defer it.mu.RUnlock()
-	return len(it.items)
-}
-
-func (it *userSet) Iter(fn func(item *iamapi.User) bool) {
-	it.mu.RLock()
-	defer it.mu.RUnlock()
-	for _, v := range it.items {
-		if !fn(v) {
-			break
-		}
-	}
-}
-
-func (it *userSet) User(username string) (*iamapi.User, error) {
-
-	it.mu.Lock()
-	defer it.mu.Unlock()
-
-	if item, ok := it.index[username]; ok {
-		return item, nil
-	}
-
-	var user iamapi.User
-	if rs := Data.NewReader(iamapi.NsUser(username)).Exec(); rs.NotFound() {
-		return nil, nil
-	} else if !rs.OK() {
-		return nil, rs.Error()
-	} else if err := rs.Item().JsonDecode(&user); err != nil {
-		return nil, err
-	}
-
-	it.index[username] = &user
-
-	if user.Type == iamapi.UserTypeGroup {
-		it.groupItems[username] = &user
-		for _, kv := range append(user.Members, user.Owners...) {
-			if !slices.Contains(it.userGroupIndex[kv], user.Name) {
-				it.userGroupIndex[kv] = append(it.userGroupIndex[kv], user.Name)
-			}
-		}
-	}
-
-	return &user, nil
-}
 
 func UserList() map[string]*iamapi.User {
 
@@ -168,7 +88,7 @@ func UserGet(name string) *iamapi.User {
 	}
 
 	var user iamapi.User
-	if rs := Data.NewReader(iamapi.NsUser(name)).Exec(); !rs.OK() {
+	if rs := DB.NewReader(iamapi.NsUser(name)).Exec(); !rs.OK() {
 		return nil
 	} else if err := rs.Item().JsonDecode(&user); err != nil {
 		return nil
@@ -187,7 +107,7 @@ func UserSet(user *iamapi.User) bool {
 	userMu.Lock()
 	defer userMu.Unlock()
 
-	if rs := Data.NewWriter(iamapi.NsUser(user.Name), nil).SetJsonValue(user).
+	if rs := DB.NewWriter(iamapi.NsUser(user.Name), nil).SetJsonValue(user).
 		Exec(); !rs.OK() {
 		return false
 	}
@@ -224,22 +144,28 @@ func UserGroups(name string) []string {
 }
 
 func userCacheRefresh() {
+	tn := time.Now().Unix()
+
+	userMu.RLock()
+	if (userRefreshed + 600) > tn {
+		userMu.RUnlock()
+		return
+	}
+	userMu.RUnlock()
 
 	userMu.Lock()
 	defer userMu.Unlock()
-
-	tn := time.Now().Unix()
 
 	if (userRefreshed + 600) > tn {
 		return
 	}
 
 	offset := iamapi.NsUser("")
-	cutset := append(iamapi.NsUser(""), 0xff)
+	cutset := PrefixEnd(offset)
 
 	for {
 
-		rs := Data.NewRanger(offset, cutset).SetLimit(1000).Exec()
+		rs := DB.NewRanger(offset, cutset).SetLimit(1000).Exec()
 		if !rs.OK() {
 			break
 		}
@@ -259,16 +185,7 @@ func userCacheRefresh() {
 			}
 
 			userCaches[user.Name] = &user
-
-			if user.Type == iamapi.UserTypeGroup {
-				userGroupCaches[user.Name] = &user
-
-				for _, kv := range append(user.Members, user.Owners...) {
-					if !slices.Contains(userGroupMaps[kv], user.Name) {
-						userGroupMaps[kv] = append(userGroupMaps[kv], user.Name)
-					}
-				}
-			}
+			indexUserGroupLocked(&user)
 		}
 
 		if !rs.NextResultSet {
@@ -276,7 +193,7 @@ func userCacheRefresh() {
 		}
 	}
 
-	slog.Debug("data/user cache refreshed", "count", len(userCaches))
+	slog.Debug("store/user cache refreshed", "count", len(userCaches))
 
 	userRefreshed = tn
 }

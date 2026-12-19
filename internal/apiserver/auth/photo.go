@@ -20,7 +20,7 @@ import (
 	"strings"
 
 	"github.com/hooto/httpsrv/v2"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -51,7 +51,7 @@ func Photo(ctx httpsrv.Ctx) error {
 	}
 
 	var profile iamapi.UserProfile
-	rs := data.Data.NewReader(iamapi.NsUserProfile(username)).Exec()
+	rs := store.DB.NewReader(iamapi.NsUserProfile(username)).Exec()
 	if !rs.OK() {
 		return writeEmptyPhoto(ctx)
 	}
@@ -86,20 +86,16 @@ func decodeDataURI(dataURI string) (string, []byte, error) {
 	// data:<mediatype>;base64,<data>
 	s := strings.TrimPrefix(dataURI, dataURIPrefix)
 
-	commaIdx := strings.Index(s, ",")
-	if commaIdx < 0 {
+	meta, encoded, ok := strings.Cut(s, ",")
+	if !ok {
 		return "", nil, errors.New("invalid data URI: missing comma separator")
 	}
-
-	meta := s[:commaIdx]
-	encoded := s[commaIdx+1:]
 
 	// Extract media type from meta (e.g. "image/png;base64")
 	mediaType := "application/octet-stream"
 	if meta != "" {
-		parts := strings.SplitN(meta, ";", 2)
-		if parts[0] != "" {
-			mediaType = parts[0]
+		if mt, _, _ := strings.Cut(meta, ";"); mt != "" {
+			mediaType = mt
 		}
 	}
 

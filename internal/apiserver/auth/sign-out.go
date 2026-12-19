@@ -21,7 +21,7 @@ import (
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 
 	"github.com/hooto/iam/v2/internal/apiserver"
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -42,25 +42,21 @@ func SignOut(ctx httpsrv.Ctx) error {
 	)
 	defer ctx.JSON(&rsp)
 
-	ctx.Bind(&req)
+	_ = ctx.Bind(&req)
 
-	if req.AccessToken == "" {
-		// fallback to http-only cookie
-		cookie, err := ctx.Request().Cookie(inauth.AppHttpHeaderKey)
-		if err != nil || cookie.Value == "" {
-			rsp.Status = inauth.NewServiceStatus("401", "access token not found")
-			return nil
-		}
-		req.AccessToken = cookie.Value
+	tokenStr := resolveSessionToken(ctx, req.AccessToken)
+	if tokenStr == "" {
+		rsp.Status = inauth.NewServiceStatus("401", "access token not found")
+		return nil
 	}
 
-	st, _, err := apiserver.VerifySessionToken(req.AccessToken)
+	st, _, err := apiserver.VerifySessionToken(tokenStr)
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("401", "invalid access token")
 		return nil
 	}
 
-	data.Data.NewDeleter(iamapi.NsUserSession(st.AccessToken.Claims.Jti, uint32(st.AccessToken.Claims.Exp))).
+	store.DB.NewDeleter(iamapi.NsUserSession(st.AccessToken.Claims.Jti, uint32(st.AccessToken.Claims.Exp))).
 		Exec()
 
 	http.SetCookie(ctx.Response(), &http.Cookie{

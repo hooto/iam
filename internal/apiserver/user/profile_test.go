@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hooto/iam/v2/internal/data"
+	"github.com/hooto/iam/v2/internal/store"
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
@@ -73,7 +73,7 @@ func TestProfilePhotoSet_Formats(t *testing.T) {
 			}
 
 			var profile iamapi.UserProfile
-			rs := data.Data.NewReader(iamapi.NsUserProfile("akuser")).Exec()
+			rs := store.DB.NewReader(iamapi.NsUserProfile("akuser")).Exec()
 			if !rs.OK() {
 				t.Fatalf("read profile failed: %s", rs.ErrorMessage())
 			}
