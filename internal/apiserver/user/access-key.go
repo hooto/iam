@@ -88,8 +88,7 @@ func AccessKeyList(ctx httpsrv.Ctx) error {
 		SetLimit(int64(accessKeyLimit)).Exec(); rs.OK() {
 		for _, v := range rs.Items {
 			var ak inauth.AccessKey
-			if err := v.JsonDecode(&ak); err == nil &&
-				ak.State != inauth.AccessKey_State_Disable {
+			if err := v.JsonDecode(&ak); err == nil {
 				ak.Secret = "" // do not return secret in list
 				rsp.Items = append(rsp.Items, &ak)
 			}
@@ -132,6 +131,13 @@ func AccessKeySet(ctx httpsrv.Ctx) error {
 
 	if err := ctx.Bind(&req); err != nil {
 		rsp.Status = inauth.NewServiceStatus("400", "Bad Request")
+		return nil
+	}
+
+	if req.State != "" &&
+		req.State != inauth.AccessKey_State_Active &&
+		req.State != inauth.AccessKey_State_Disable {
+		rsp.Status = inauth.NewServiceStatus("400", "Invalid State")
 		return nil
 	}
 

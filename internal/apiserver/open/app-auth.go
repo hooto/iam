@@ -447,7 +447,7 @@ func AppAuth_Introspect(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
-	if userAK == nil || userAK.Type != "User" {
+	if userAK == nil || userAK.Type != "User" || userAK.State != inauth.AccessKey_State_Active {
 		rsp.Status = inauth.NewServiceStatus("401", "Invalid access token")
 		return nil
 	}

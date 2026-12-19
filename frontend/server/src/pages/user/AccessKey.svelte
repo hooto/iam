@@ -398,7 +398,7 @@
                   type="radio"
                   name="akState"
                   id="akStateDisable"
-                  value="disabled"
+                  value="disable"
                   bind:group={setFormState}
                 />
                 <label class="form-check-label" for="akStateDisable">Disabled</label>
