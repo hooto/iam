@@ -16,8 +16,8 @@ package iamserver
 
 import (
 	"errors"
+	"strings"
 
-	"github.com/hooto/iam/v2/internal/util"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
 
@@ -87,18 +87,43 @@ func (it *userSession) RequireAuth() (string, error) {
 	return u, nil
 }
 
+func scopeMatch(granted []string, required string) bool {
+	for _, g := range granted {
+		if g == "*" || g == required || g == "perm="+required {
+			return true
+		}
+		if strings.HasSuffix(g, ":rw") && g[:len(g)-3]+":ro" == required {
+			return true
+		}
+	}
+	return false
+}
+
 func (it *userSession) Allow(username string, permissions ...string) bool {
 	if it.AuthClaims == nil || it.IdentityToken == nil {
 		return false
 	}
 
-	// browser sessions: the resource owner gets full access to their own data.
-	// access-key sessions skip this shortcut so the key's scopes are enforced.
+	// Browser sessions: the resource owner gets full access to their own data.
+	// Access-key sessions skip this shortcut so the key's scopes are enforced.
 	if !it.accessKey && it.AuthClaims.Sub == username {
 		return true
 	}
 
-	return util.Contains(it.IdentityToken.Permissions, permissions)
+	if len(permissions) == 0 {
+		return false
+	}
+
+	for _, perm := range permissions {
+		if !scopeMatch(it.IdentityToken.Permissions, perm) {
+			return false
+		}
+		if it.accessKey && !scopeMatch(it.IdentityToken.Scopes, perm) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (it *userSession) Profile() (*UserProfile, error) {
