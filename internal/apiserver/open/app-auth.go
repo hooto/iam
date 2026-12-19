@@ -59,10 +59,16 @@ func appAuth(ctx httpsrv.Ctx) *inauth.AccessKey {
 	}
 
 	token, err := inauth.ParseAccessToken(tokenStr)
-	if err != nil || token.Header.Kid == "" {
+	if err != nil {
 		ctx.JSON(struct {
 			Status inauth.ServiceStatus `json:"status"`
 		}{Status: inauth.NewServiceStatus("401", "Unauthorized #2 "+err.Error())})
+		return nil
+	}
+	if token.Header.Kid == "" {
+		ctx.JSON(struct {
+			Status inauth.ServiceStatus `json:"status"`
+		}{Status: inauth.NewServiceStatus("401", "Unauthorized #2 missing kid")})
 		return nil
 	}
 
