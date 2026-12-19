@@ -60,14 +60,6 @@ func UserAuthSession(ctx httpsrv.Ctx) error {
 		rsp.IdentityToken = token.IdentityToken
 	} else {
 		slog.Warn("user-auth/session: Auth failed", "error", err)
-
-		// Fallback: parse the access token locally to get basic user info
-		// even if the IAM session lookup fails
-		if cookie, cerr := ctx.Request().Cookie(inauth.AppHttpHeaderKey); cerr == nil {
-			if at, perr := inauth.ParseAccessToken(cookie.Value); perr == nil {
-				rsp.AuthClaims = &at.Claims
-			}
-		}
 	}
 
 	// Let the host application inject its own business-logic fields

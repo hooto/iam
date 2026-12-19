@@ -85,13 +85,6 @@ func userAuthSession(c fiber.Ctx) error {
 		rsp.IdentityToken = token.IdentityToken
 	} else {
 		slog.Warn("user-auth/session: Auth failed", "error", err)
-		// Fallback: parse the access token locally for basic user info even when
-		// the IAM session lookup fails.
-		if cv := c.Cookies(accessTokenCookie()); cv != "" {
-			if at, perr := inauth.ParseAccessToken(cv); perr == nil {
-				rsp.AuthClaims = &at.Claims
-			}
-		}
 	}
 
 	if sessionResponseHook != nil {
