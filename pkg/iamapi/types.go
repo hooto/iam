@@ -88,4 +88,5 @@ type UserResetPassword struct {
 type SignInAuthCode struct {
 	AccessToken string `json:"access_token"`
 	Username    string `json:"username"`
+	AppId       string `json:"app_id,omitempty"`
 }

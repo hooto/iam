@@ -152,6 +152,11 @@ type AppAuth_TokenExchangeResponse struct {
 // Called by third-party app backend using app credentials.
 func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 
+	ak := appAuth(ctx)
+	if ak == nil {
+		return nil
+	}
+
 	var (
 		req AppAuth_TokenExchangeRequest
 		rsp AppAuth_TokenExchangeResponse
@@ -178,6 +183,12 @@ func AppAuth_TokenExchange(ctx httpsrv.Ctx) error {
 		return nil
 	} else {
 		rs.Item().JsonDecode(&entry)
+	}
+
+	// Verify code is bound to calling app before deleting it.
+	if entry.AppId == "" || entry.AppId != ak.Id {
+		rsp.Status = inauth.NewServiceStatus("403", "Auth code does not belong to this app")
+		return nil
 	}
 
 	// one-time use: delete the code

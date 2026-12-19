@@ -33,22 +33,6 @@ import (
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
 
-// urlHost extracts the host from a URL string.
-func urlHost(requrl string) string {
-
-	u, err := url.Parse(requrl)
-
-	if err != nil {
-		return "localhost"
-	}
-
-	if i := strings.Index(u.Host, ":"); i > 0 {
-		return u.Host[:i]
-	}
-
-	return u.Host
-}
-
 type SignInRequest struct {
 	Username      string `json:"username"`
 	Password      string `json:"password"`
@@ -93,6 +77,11 @@ func SignIn(ctx httpsrv.Ctx) error {
 			}
 			if app.Url == "" {
 				rsp.Status = inauth.NewServiceStatus("500", "App not setup callback-url")
+				return nil
+			}
+			callbackURL, err := url.Parse(app.Url)
+			if err != nil || (callbackURL.Scheme != "http" && callbackURL.Scheme != "https") || callbackURL.Host == "" {
+				rsp.Status = inauth.NewServiceStatus("500", "App callback-url is invalid")
 				return nil
 			}
 			rsp.RedirectUri = app.Url
@@ -205,6 +194,7 @@ func SignIn(ctx httpsrv.Ctx) error {
 			SetJsonValue(&iamapi.SignInAuthCode{
 				AccessToken: accessToken,
 				Username:    user.Name,
+				AppId:       app.ID,
 			}).SetTTL(3600e3).Exec(); !rs.OK() {
 			rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
 			return nil
@@ -217,43 +207,11 @@ func SignIn(ctx httpsrv.Ctx) error {
 		}
 		rsp.RedirectUri += "code=" + authCode
 
-	} else if len(req.RedirectToken) > 20 {
+	} else if len(req.RedirectToken) > 0 {
 
 		rt := iamapi.ServiceRedirectTokenDecode(req.RedirectToken)
-
-		if len(rt.RedirectUri) > 0 {
-
+		if isSafeRelativeRedirect(rt.RedirectUri) {
 			rsp.RedirectUri = rt.RedirectUri
-
-			if urlHost(rsp.RedirectUri) != urlHost(ctx.Request().URL.Host) {
-
-				// cross-host: use auth code flow
-				authCode := inauth.RandHexString(16)
-
-				if rs := data.Data.NewWriter(iamapi.NsAuthCode(authCode), nil).
-					SetJsonValue(&iamapi.SignInAuthCode{
-						AccessToken: accessToken,
-						Username:    user.Name,
-					}).SetTTL(600e3).Exec(); !rs.OK() {
-					rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
-					return nil
-				}
-
-				if !strings.Contains(rsp.RedirectUri, "?") {
-					rsp.RedirectUri += "?"
-				} else {
-					rsp.RedirectUri += "&"
-				}
-
-				rsp.RedirectUri += "code=" + authCode
-
-				if len(rt.State) > 0 {
-					rsp.RedirectUri += "&state=" + url.QueryEscape(rt.State)
-				}
-
-				// don't expose access_token to browser for cross-host flow
-				rsp.AccessToken = ""
-			}
 		}
 	} else {
 		rsp.AccessToken = accessToken
@@ -272,4 +230,17 @@ func SignIn(ctx httpsrv.Ctx) error {
 	slog.Info("auth/sign-in response", "body", rsp)
 
 	return nil
+}
+
+// isSafeRelativeRedirect allows only same-origin relative paths without scheme
+// or host components, blocking external open redirects and javascript: URIs.
+func isSafeRelativeRedirect(uri string) bool {
+	if uri == "" || !strings.HasPrefix(uri, "/") || strings.HasPrefix(uri, "//") {
+		return false
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "" && u.Host == ""
 }
