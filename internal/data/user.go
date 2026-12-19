@@ -20,8 +20,42 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lessos/lessgo/types"
+
 	"github.com/hooto/iam/v2/pkg/iamapi"
 )
+
+func cloneUser(u *iamapi.User) *iamapi.User {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	cp.Roles = slices.Clone(u.Roles)
+	cp.Owners = slices.Clone(u.Owners)
+	cp.Members = slices.Clone(u.Members)
+	if len(u.Keys) > 0 {
+		cp.Keys = make(types.KvPairs, len(u.Keys))
+		for i, kv := range u.Keys {
+			if kv != nil {
+				item := *kv
+				cp.Keys[i] = &item
+			}
+		}
+	}
+	return &cp
+}
+
+func indexUserGroupLocked(user *iamapi.User) {
+	if user.Type != iamapi.UserTypeGroup {
+		return
+	}
+	userGroupCaches[user.Name] = user
+	for _, kv := range append(slices.Clone(user.Members), user.Owners...) {
+		if !slices.Contains(userGroupMaps[kv], user.Name) {
+			userGroupMaps[kv] = append(userGroupMaps[kv], user.Name)
+		}
+	}
+}
 
 var (
 	userMu          sync.RWMutex
@@ -108,7 +142,11 @@ func UserList() map[string]*iamapi.User {
 	userMu.RLock()
 	defer userMu.RUnlock()
 
-	return userCaches
+	out := make(map[string]*iamapi.User, len(userCaches))
+	for k, v := range userCaches {
+		out[k] = cloneUser(v)
+	}
+	return out
 }
 
 func UserGet(name string) *iamapi.User {
@@ -116,10 +154,17 @@ func UserGet(name string) *iamapi.User {
 	userCacheRefresh()
 
 	userMu.RLock()
-	defer userMu.RUnlock()
+	if p, ok := userCaches[name]; ok {
+		userMu.RUnlock()
+		return cloneUser(p)
+	}
+	userMu.RUnlock()
+
+	userMu.Lock()
+	defer userMu.Unlock()
 
 	if p, ok := userCaches[name]; ok {
-		return p
+		return cloneUser(p)
 	}
 
 	var user iamapi.User
@@ -130,16 +175,9 @@ func UserGet(name string) *iamapi.User {
 	}
 
 	userCaches[name] = &user
-	if user.Type == iamapi.UserTypeGroup {
-		userGroupCaches[name] = &user
-		for _, kv := range append(user.Members, user.Owners...) {
-			if !slices.Contains(userGroupMaps[kv], user.Name) {
-				userGroupMaps[kv] = append(userGroupMaps[kv], user.Name)
-			}
-		}
-	}
+	indexUserGroupLocked(&user)
 
-	return &user
+	return cloneUser(&user)
 }
 
 func UserSet(user *iamapi.User) bool {
@@ -149,19 +187,14 @@ func UserSet(user *iamapi.User) bool {
 	userMu.Lock()
 	defer userMu.Unlock()
 
-	p, ok := userCaches[user.Name]
-	if !ok || p.Updated >= user.Updated {
-
-		if rs := Data.NewWriter(iamapi.NsUser(user.Name), nil).SetJsonValue(user).
-			Exec(); !rs.OK() {
-			return false
-		}
-
-		userCaches[user.Name] = user
-		if user.Type == iamapi.UserTypeGroup {
-			userGroupCaches[user.Name] = user
-		}
+	if rs := Data.NewWriter(iamapi.NsUser(user.Name), nil).SetJsonValue(user).
+		Exec(); !rs.OK() {
+		return false
 	}
+
+	cp := cloneUser(user)
+	userCaches[user.Name] = cp
+	indexUserGroupLocked(cp)
 	return true
 }
 
@@ -172,7 +205,11 @@ func UserGroupList() map[string]*iamapi.User {
 	userMu.RLock()
 	defer userMu.RUnlock()
 
-	return userGroupCaches
+	out := make(map[string]*iamapi.User, len(userGroupCaches))
+	for k, v := range userGroupCaches {
+		out[k] = cloneUser(v)
+	}
+	return out
 }
 
 func UserGroups(name string) []string {
@@ -181,7 +218,7 @@ func UserGroups(name string) []string {
 	defer userMu.RUnlock()
 
 	if v, ok := userGroupMaps[name]; ok {
-		return v
+		return slices.Clone(v)
 	}
 	return nil
 }

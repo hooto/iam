@@ -116,8 +116,10 @@ func ProfileSet(ctx httpsrv.Ctx) error {
 
 	u.DisplayName = req.DisplayName
 	u.Updated = time.Now().Unix()
-	data.Data.NewWriter(iamapi.NsUser(u.Name), nil).SetJsonValue(u).Exec()
-	data.UserSet(u)
+	if !data.UserSet(u) {
+		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+		return nil
+	}
 
 	// update profile extras
 	var profile iamapi.UserProfile

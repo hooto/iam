@@ -66,11 +66,17 @@ func PassSet(ctx httpsrv.Ctx) error {
 	}
 
 	u.Updated = time.Now().Unix()
-	authKey, _ := pass.HashDefault(req.NewPassword)
+	authKey, err := pass.HashDefault(req.NewPassword)
+	if err != nil {
+		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+		return nil
+	}
 	u.Keys.Set(iamapi.UserKeyDefault, authKey)
 
-	data.Data.NewWriter(iamapi.NsUser(u.Name), nil).SetJsonValue(u).Exec()
-	data.UserSet(u)
+	if !data.UserSet(u) {
+		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+		return nil
+	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 	return nil
@@ -119,8 +125,10 @@ func EmailSet(ctx httpsrv.Ctx) error {
 
 	u.Email = email
 	u.Updated = time.Now().Unix()
-	data.Data.NewWriter(iamapi.NsUser(u.Name), nil).SetJsonValue(u).Exec()
-	data.UserSet(u)
+	if !data.UserSet(u) {
+		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+		return nil
+	}
 
 	rsp.Status = inauth.NewServiceStatus("200", "ok")
 	return nil

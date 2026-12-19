@@ -170,6 +170,11 @@ func Password_ResetConfirm(ctx httpsrv.Ctx) error {
 		return nil
 	}
 
+	if reset.Expired > 0 && time.Now().Unix() > reset.Expired {
+		rsp.Status = inauth.NewServiceStatus("400", "Invalid or expired token")
+		return nil
+	}
+
 	denyCount, denyKey, err := apiserver.UserAuthDenyCheck(reset.Username, ctx.Request())
 	if err != nil {
 		rsp.Status = inauth.NewServiceStatus("400", err.Error())
@@ -190,11 +195,14 @@ func Password_ResetConfirm(ctx httpsrv.Ctx) error {
 
 	// update password
 	user.Updated = time.Now().Unix()
-	auth, _ := pass.HashDefault(req.Password)
+	auth, err := pass.HashDefault(req.Password)
+	if err != nil {
+		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+		return nil
+	}
 	user.Keys.Set(iamapi.UserKeyDefault, auth)
 
-	if rs := data.Data.NewWriter(iamapi.NsUser(reset.Username), nil).
-		SetJsonValue(user).SetIncr(0, "user").Exec(); !rs.OK() {
+	if !data.UserSet(&user) {
 		rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 		return nil
 	}

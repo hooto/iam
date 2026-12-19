@@ -210,12 +210,10 @@ func UserSet(ctx httpsrv.Ctx) error {
 		}
 		user.Keys.Set(iamapi.UserKeyDefault, auth)
 
-		if rs := data.Data.NewWriter(iamapi.NsUser(user.Name), nil).
-			SetJsonValue(&user).Exec(); !rs.OK() {
-			rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
+		if !data.UserSet(&user) {
+			rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 			return nil
 		}
-		data.UserSet(&user)
 
 		saveProfileExtras(req.Name, req.Birthday, req.About, tn)
 
@@ -233,8 +231,21 @@ func UserSet(ctx httpsrv.Ctx) error {
 			return nil
 		}
 
-		// operate on the cached pointer (same pattern as user/profile.go),
-		// then persist + refresh the cache.
+		// Validate password before mutating user fields.
+		var newAuth string
+		if req.Password != "" && req.Password != userMgrPasswdHidden {
+			if err := validatePassword(req.Password); err != nil {
+				rsp.Status = inauth.NewServiceStatus("400", err.Error())
+				return nil
+			}
+			var err error
+			newAuth, err = pass.HashDefault(req.Password)
+			if err != nil {
+				rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
+				return nil
+			}
+		}
+
 		u := existing
 		u.Email = email
 		u.DisplayName = strings.TrimSpace(req.DisplayName)
@@ -253,24 +264,16 @@ func UserSet(ctx httpsrv.Ctx) error {
 			u.Status = iamapi.UserStatusActive
 		}
 
-		// password: only change when a real new value is provided
-		if req.Password != "" && req.Password != userMgrPasswdHidden {
-			if err := validatePassword(req.Password); err != nil {
-				rsp.Status = inauth.NewServiceStatus("400", err.Error())
-				return nil
-			}
-			auth, _ := pass.HashDefault(req.Password)
-			u.Keys.Set(iamapi.UserKeyDefault, auth)
+		if newAuth != "" {
+			u.Keys.Set(iamapi.UserKeyDefault, newAuth)
 		}
 
 		u.Updated = tn
 
-		if rs := data.Data.NewWriter(iamapi.NsUser(u.Name), nil).
-			SetJsonValue(u).Exec(); !rs.OK() {
-			rsp.Status = inauth.NewServiceStatus("500", rs.ErrorMessage())
+		if !data.UserSet(u) {
+			rsp.Status = inauth.NewServiceStatus("500", "Internal server error")
 			return nil
 		}
-		data.UserSet(u)
 
 		saveProfileExtras(req.Name, req.Birthday, req.About, tn)
 	}
