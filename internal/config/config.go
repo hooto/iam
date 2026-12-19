@@ -19,7 +19,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hooto/htoml4g/htoml"
+	toml "github.com/pelletier/go-toml/v2"
 	kvclient "github.com/lynkdb/kvgo/v2/pkg/client"
 	"github.com/sysinner/innerstack/v2/pkg/inauth"
 )
@@ -89,10 +89,13 @@ func Setup(prefix string) error {
 	Prefix = resolvePrefix(prefix)
 	configFilePath = filepath.Join(Prefix, "etc", "iam_config.toml")
 
-	if err := htoml.DecodeFromFile(configFilePath, Config); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+	raw, err := os.ReadFile(configFilePath)
+	if err == nil {
+		if err := toml.Unmarshal(raw, Config); err != nil {
 			return err
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
 	Config.reset()
@@ -113,8 +116,15 @@ func SetupConfig(prefix string, cfg *ConfigCommon) error {
 }
 
 func Flush() error {
-	if configFilePath != "" {
-		return htoml.EncodeToFile(Config, configFilePath, nil)
+	if configFilePath == "" {
+		return nil
 	}
-	return nil
+	raw, err := toml.Marshal(Config)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(configFilePath), 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(configFilePath, raw, 0o640)
 }

@@ -5,9 +5,9 @@ go 1.26.0
 require (
 	github.com/gofiber/fiber/v3 v3.8.0
 	github.com/google/uuid v1.6.0
-	github.com/hooto/htoml4g v0.9.5
 	github.com/hooto/httpsrv/v2 v2.0.0
 	github.com/lynkdb/kvgo/v2 v2.0.19
+	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/sysinner/innerstack/v2 v2.0.0-beta.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/mod v0.44.0
@@ -42,6 +42,7 @@ require (
 	github.com/golang/snappy v1.0.0 // indirect
 	github.com/hooto/hflag4g v0.10.1 // indirect
 	github.com/hooto/hlog4g v0.9.5 // indirect
+	github.com/hooto/htoml4g v0.9.5 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/kr/pretty v0.3.1 // indirect

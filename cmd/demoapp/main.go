@@ -26,9 +26,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hooto/htoml4g/htoml"
 	"github.com/hooto/httpsrv/v2"
 	"github.com/hooto/httpsrv/v2/middleware/static"
+	toml "github.com/pelletier/go-toml/v2"
 	"github.com/sysinner/innerstack/v2/pkg/inlog"
 
 	"github.com/hooto/iam/v2/pkg/iamapi"
@@ -124,12 +124,14 @@ func loadConfig(prefix string) error {
 
 	configPath = filepath.Join(prefix, "etc", "demoapp_config.toml")
 
-	if err := htoml.DecodeFromFile(configPath, &cfg); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("config decode warning", "error", err)
-		} else {
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		slog.Warn("config read warning", "error", err)
+	} else if err := toml.Unmarshal(raw, &cfg); err != nil {
+		slog.Warn("config decode warning", "error", err)
 	}
 
 	if cfg.HttpPort == 0 {
@@ -142,7 +144,14 @@ func loadConfig(prefix string) error {
 		}
 
 		cfg.IAM.Flush = func() error {
-			return htoml.EncodeToFile(cfg, configPath, nil)
+			raw, err := toml.Marshal(cfg)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
+				return err
+			}
+			return os.WriteFile(configPath, raw, 0o640)
 		}
 	}
 
