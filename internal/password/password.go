@@ -54,6 +54,12 @@ const (
 
 var b64Encoding = base64.NewEncoding(alphabet)
 
+func deriveScryptKey(passwd, salt []byte, n, r, p, keyLen int) ([]byte, error) {
+	release := defaultLimiter.acquire()
+	defer release()
+	return scrypt.Key(passwd, salt, n, r, p, keyLen)
+}
+
 // Hash derives a password hash in the legacy L001 scrypt format.
 func Hash(passwd string) (string, error) {
 	saltBuf := make([]byte, saltBytes)
@@ -66,7 +72,7 @@ func Hash(passwd string) (string, error) {
 		return "", errors.New("password: base64 salt encoding failed")
 	}
 
-	derived, err := scrypt.Key(
+	derived, err := deriveScryptKey(
 		[]byte(passwd),
 		saltBuf,
 		1<<defaultScryptLogN,
@@ -113,7 +119,7 @@ func Verify(passwd, hash string) bool {
 			return false
 		}
 
-		key, err := scrypt.Key([]byte(passwd), salt, 1<<n, int(r), int(p), keyBytes)
+		key, err := deriveScryptKey([]byte(passwd), salt, 1<<n, int(r), int(p), keyBytes)
 		if err != nil {
 			return false
 		}
