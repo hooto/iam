@@ -109,7 +109,7 @@ func main() {
 		spa := static.New(".", static.Config{
 			FS: &spaFileSystem{fs: distFS},
 		})
-		app.Get("/demoapp{*}", spa)
+		app.Get("/demoapp/*", spa)
 	}
 
 	if err := app.Run(fmt.Sprintf(":%d", cfg.HttpPort)); err != nil {

@@ -59,24 +59,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	app := httpsrv.New()
-
-	auth.Register(app.Group("/iam/v2/auth"))
-	user.Register(app.Group("/iam/v2/user"))
-	open.Register(app.Group("/iam/v2/open"))
-	admin.Register(app.Group("/iam/v2/admin"))
-
-	{
-		distFS, err := fs.Sub(embedDir, "dist")
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		spa := static.New(".", static.Config{
-			FS: &spaFileSystem{fs: distFS},
-		})
-		app.Get("/iam{*}", spa)
-	}
+	app := newApp()
 
 	signals.Go(func() {
 		if err := app.Run(fmt.Sprintf(":%d", config.Config.HttpPort)); err != nil {
@@ -91,6 +74,27 @@ func main() {
 	})
 
 	signals.Wait()
+}
+
+func newApp() httpsrv.App {
+	app := httpsrv.New()
+
+	auth.Register(app.Group("/iam/v2/auth"))
+	user.Register(app.Group("/iam/v2/user"))
+	open.Register(app.Group("/iam/v2/open"))
+	admin.Register(app.Group("/iam/v2/admin"))
+
+	distFS, err := fs.Sub(embedDir, "dist")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	spa := static.New(".", static.Config{
+		FS: &spaFileSystem{fs: distFS},
+	})
+	app.Get("/iam/*", spa)
+
+	return app
 }
 
 // spaFileSystem wraps fs.FS with SPA fallback to index.html.
